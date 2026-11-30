@@ -82,6 +82,7 @@ STATUS_NO_PRIVATE_URL = 'no_private_url'
 STATUS_UNKNOWN_CCTV_ID = 'unknown_cctv_id'
 STATUS_VISION_NODE_NOT_FOUND = 'vision_node_not_found'
 STATUS_EXCLUDED_TEST_FILTER = 'excluded_test_filter'
+STATUS_EXCLUDED_COMPANY = 'excluded_company'
 
 
 def inject_rtsp_credentials(url, username, password):
@@ -258,9 +259,10 @@ def fetch_dynamic_config(cfg):
     that became a runnable cctv_ID entry, unchanged from before this
     function also tracked failures. `statuses` is {key: (status, info_fields)}
     for every OTHER sensor seen this fetch that didn't make it into `result`
-    -- excluded by the test_device_ids dev filter, an unresolvable cctv_id,
-    a missing private_url, an unresolvable vision_node, or an RTSP
-    credential probe that exhausted every candidate. This is what lets the
+    -- a company in cfg.excluded_companies, excluded by the test_device_ids
+    dev filter, an unresolvable cctv_id, a missing private_url, an
+    unresolvable vision_node, or an RTSP credential probe that exhausted
+    every candidate. This is what lets the
     CCTV configuration dashboard show every sensor the VisionNode API maps
     to this deployment, not just the ones currently running, with a cause
     for each one that isn't.
@@ -270,6 +272,7 @@ def fetch_dynamic_config(cfg):
         return None, {}
 
     test_device_ids = getattr(cfg, 'test_device_ids', None)
+    excluded_companies = set(getattr(cfg, 'excluded_companies', None) or [])
     result = {}
     statuses = {}
     any_group_succeeded = False
@@ -306,6 +309,11 @@ def fetch_dynamic_config(cfg):
                     continue # belongs to a vision node not in this group's configured list -- not in this deployment's scope at all, not even a failure row
 
                 company_name = company_name_by_node.get(sensor_node_id)
+
+                if company_name in excluded_companies:
+                    key = _best_effort_key(company_name, cctvs_by_id.get(sensor.get('cctv_id')), sensor)
+                    statuses[key] = (STATUS_EXCLUDED_COMPANY, _status_info_fields(sensor, company_name, user_group_index))
+                    continue
 
                 if test_device_ids and sensor['device_id'] not in test_device_ids:
                     key = _best_effort_key(company_name, cctvs_by_id.get(sensor.get('cctv_id')), sensor)
