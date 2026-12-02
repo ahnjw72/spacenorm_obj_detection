@@ -342,6 +342,13 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
         cam._open()
         time.sleep(2.0)
 
+    # Upload the due snapshot (if any) as soon as this camera is ready, instead
+    # of waiting for the next periodic dynamic-config-refresh cycle -- covers
+    # service startup, a newly-added camera, and a thread restart alike. A
+    # no-op for the static config method (its cctv_ID entries carry no
+    # snapshot_update_required field).
+    save_and_upload_snapshot(key, cam, cctv_ID.get(key, {}))
+
     prev_tic = time.time()
     while stop_event is None or not stop_event.is_set():
         tic = time.time()
