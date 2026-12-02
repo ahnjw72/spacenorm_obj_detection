@@ -42,7 +42,7 @@ SETTINGS.update({'sync': False})
 from .utils.yolo_inference import make_yolo_annotation_file, create_yolo_model, yolo_inference_image, record_detection_result
 from .utils.config_loader import SpacenormConfigLoader
 from .utils.dynamic_config import (
-    fetch_dynamic_config, diff_configs, requires_thread_restart, save_and_upload_snapshot, forget_snapshot_state,
+    fetch_dynamic_config, diff_configs, requires_thread_restart, save_and_upload_snapshot,
     STATUS_CONNECTED, STATUS_RTSP_UNREACHABLE,
 )
 from .utils.metrics import (
@@ -743,7 +743,6 @@ def dynamic_config_refresh_loop(cfg, ctx):
             logger.info(f"[{key}] removed from dynamic config -- stopping detector")
             _remove_detector(key)
             cctv_ID.pop(key, None)
-            forget_snapshot_state(key)
 
         for key in added:
             logger.info(f"[{key}] added to dynamic config -- starting detector")
@@ -786,7 +785,7 @@ def dynamic_config_refresh_loop(cfg, ctx):
                 # added/changed above, so a key whose only delta is
                 # snapshot_update_required (not a _CHANGE_TRACKED_FIELDS
                 # entry) would otherwise still read the stale flag.
-                save_and_upload_snapshot(key, cam, new_cfg[key], cfg.roi_snapshot_dir)
+                save_and_upload_snapshot(key, cam, new_cfg[key])
 
         with registry_lock:
             detector_threads_active.set(len(detector_registry))

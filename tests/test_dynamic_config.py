@@ -4,8 +4,8 @@ Run from the repo root with:
     python3 -m unittest discover -s tests -t .
 
 No network, RTSP, or filesystem access happens in these tests -- every
-external dependency (VisionNodeAPI, cv2.VideoCapture, requests.put,
-draw_roi_overlay, os.makedirs, open()) is mocked.
+external dependency (VisionNodeAPI, cv2.VideoCapture, cv2.imencode,
+requests.put) is mocked.
 """
 import json
 import sys
@@ -47,14 +47,12 @@ class DynamicConfigTestCase(unittest.TestCase):
     """Clears dynamic_config's process-global caches before each test.
 
     resolve_rtsp_uri() caches resolved credentials in
-    _resolved_rtsp_credentials, and the snapshot-upload helpers track state
-    in _snapshot_uploaded_keys, both at module scope -- left uncleared, a
-    result from one test would leak into and silently affect another.
+    _resolved_rtsp_credentials at module scope -- left uncleared, a result
+    from one test would leak into and silently affect another.
     """
 
     def setUp(self):
         dc._resolved_rtsp_credentials.clear()
-        dc._snapshot_uploaded_keys.clear()
 
 
 class InjectRtspCredentialsTests(DynamicConfigTestCase):
@@ -514,104 +512,80 @@ class RequiresThreadRestartTests(unittest.TestCase):
             {'uri': 'a', 'min_obj_size_ratio': 0.1}, {'uri': 'a', 'min_obj_size_ratio': 0.2}))
 
 
-class SnapshotUploadStateTests(DynamicConfigTestCase):
-    def test_uploads_once_per_contiguous_true_stretch(self):
-        entry = {'snapshot_update_required': True}
-        self.assertTrue(dc.should_upload_snapshot('cam1', entry))
-        dc._snapshot_uploaded_keys.add('cam1')  # simulate a completed upload
-        self.assertFalse(dc.should_upload_snapshot('cam1', entry))
-
-    def test_false_when_flag_not_set_and_clears_tracking(self):
-        dc._snapshot_uploaded_keys.add('cam1')
-        entry = {'snapshot_update_required': False}
-        self.assertFalse(dc.should_upload_snapshot('cam1', entry))
-        self.assertNotIn('cam1', dc._snapshot_uploaded_keys)
-
-    def test_true_again_after_a_false_then_true_transition(self):
-        entry_true = {'snapshot_update_required': True}
-        entry_false = {'snapshot_update_required': False}
-        self.assertTrue(dc.should_upload_snapshot('cam1', entry_true))
-        dc._snapshot_uploaded_keys.add('cam1')
-        self.assertFalse(dc.should_upload_snapshot('cam1', entry_true))
-        dc.should_upload_snapshot('cam1', entry_false)  # flips back, clears tracking
-        self.assertTrue(dc.should_upload_snapshot('cam1', entry_true))
-
-    def test_forget_snapshot_state_clears_tracking(self):
-        dc._snapshot_uploaded_keys.add('cam1')
-        dc.forget_snapshot_state('cam1')
-        self.assertNotIn('cam1', dc._snapshot_uploaded_keys)
-
-
 class SaveAndUploadSnapshotTests(DynamicConfigTestCase):
+    def test_skips_entirely_when_flag_not_set(self):
+        cam = MagicMock()
+        entry = {'snapshot_update_required': False, 'snapshot_url': 'https://api/snap/cam1'}
+        with patch.object(dc, 'cv2') as mock_cv2, patch.object(dc.requests, 'put') as mock_put:
+            dc.save_and_upload_snapshot('cam1', cam, entry)
+        cam.read.assert_not_called()
+        mock_cv2.imencode.assert_not_called()
+        mock_put.assert_not_called()
+
+    def test_missing_snapshot_url_skips_upload(self):
+        cam = MagicMock()
+        entry = {'snapshot_update_required': True, 'snapshot_url': None}
+        with patch.object(dc, 'cv2') as mock_cv2, patch.object(dc.requests, 'put') as mock_put:
+            dc.save_and_upload_snapshot('cam1', cam, entry)
+        cam.read.assert_not_called()
+        mock_cv2.imencode.assert_not_called()
+        mock_put.assert_not_called()
+
     def test_skips_entirely_when_frame_read_fails(self):
         cam = MagicMock()
         cam.read.return_value = None
-        with patch.object(dc, 'cv2') as mock_cv2, patch.object(dc.os, 'makedirs') as mock_makedirs:
-            dc.save_and_upload_snapshot('cam1', cam, {}, '/tmp/snaps')
-        mock_cv2.imwrite.assert_not_called()
-        mock_makedirs.assert_not_called()
-
-    def test_writes_snapshot_and_skips_upload_when_not_due(self):
-        cam = MagicMock()
-        cam.read.return_value = 'fake-frame'
-        entry = {'snapshot_update_required': False}
-        with patch.object(dc, 'cv2') as mock_cv2, \
-             patch.object(dc.os, 'makedirs') as mock_makedirs, \
-             patch.object(dc, 'draw_roi_overlay') as mock_roi, \
-             patch.object(dc.requests, 'put') as mock_put:
-            dc.save_and_upload_snapshot('cam1', cam, entry, '/tmp/snaps')
-        mock_makedirs.assert_called_once_with('/tmp/snaps', exist_ok=True)
-        mock_cv2.imwrite.assert_called_once_with('/tmp/snaps/cam1.jpg', 'fake-frame')
-        mock_roi.assert_not_called()
+        entry = {'snapshot_update_required': True, 'snapshot_url': 'https://api/snap/cam1'}
+        with patch.object(dc, 'cv2') as mock_cv2, patch.object(dc.requests, 'put') as mock_put:
+            dc.save_and_upload_snapshot('cam1', cam, entry)
+        mock_cv2.imencode.assert_not_called()
         mock_put.assert_not_called()
 
-    def test_draws_roi_overlay_when_roi_is_set(self):
+    def test_skips_upload_when_jpeg_encode_fails(self):
         cam = MagicMock()
         cam.read.return_value = 'frame'
-        entry = {'snapshot_update_required': False, 'ROI': {'vertices': []}}
-        with patch.object(dc, 'cv2') as mock_cv2, \
-             patch.object(dc.os, 'makedirs'), \
-             patch.object(dc, 'draw_roi_overlay', return_value='frame-with-roi') as mock_roi:
-            dc.save_and_upload_snapshot('cam1', cam, entry, '/tmp/snaps')
-        mock_roi.assert_called_once_with('frame', entry['ROI'])
-        mock_cv2.imwrite.assert_called_once_with('/tmp/snaps/cam1.jpg', 'frame-with-roi')
+        entry = {'snapshot_update_required': True, 'snapshot_url': 'https://api/snap/cam1'}
+        with patch.object(dc, 'cv2') as mock_cv2, patch.object(dc.requests, 'put') as mock_put:
+            mock_cv2.imencode.return_value = (False, None)
+            dc.save_and_upload_snapshot('cam1', cam, entry)
+        mock_put.assert_not_called()
 
-    def test_uploads_when_due_and_marks_as_uploaded(self):
+    def test_uploads_raw_frame_when_due(self):
         cam = MagicMock()
         cam.read.return_value = 'frame'
         entry = {'snapshot_update_required': True, 'snapshot_url': 'https://api/snap/cam1'}
         fake_response = MagicMock()
-        with patch.object(dc, 'cv2'), \
-             patch.object(dc.os, 'makedirs'), \
-             patch('builtins.open', mock_open()), \
+        encoded = MagicMock()
+        encoded.tobytes.return_value = b'jpeg-bytes'
+        with patch.object(dc, 'cv2') as mock_cv2, \
              patch.object(dc.requests, 'put', return_value=fake_response) as mock_put:
-            dc.save_and_upload_snapshot('cam1', cam, entry, '/tmp/snaps')
+            mock_cv2.imencode.return_value = (True, encoded)
+            dc.save_and_upload_snapshot('cam1', cam, entry)
+        mock_cv2.imencode.assert_called_once_with('.jpg', 'frame')
         mock_put.assert_called_once()
         self.assertEqual(mock_put.call_args.args[0], 'https://api/snap/cam1')
+        self.assertEqual(mock_put.call_args.kwargs['data'], b'jpeg-bytes')
         fake_response.raise_for_status.assert_called_once()
-        self.assertIn('cam1', dc._snapshot_uploaded_keys)
 
-    def test_upload_failure_does_not_mark_as_uploaded(self):
+    def test_uploads_every_cycle_while_flag_stays_true(self):
+        # No edge-triggering: calling twice in a row with the flag still
+        # True uploads twice, unlike the old once-per-stretch behavior.
         cam = MagicMock()
         cam.read.return_value = 'frame'
         entry = {'snapshot_update_required': True, 'snapshot_url': 'https://api/snap/cam1'}
-        with patch.object(dc, 'cv2'), \
-             patch.object(dc.os, 'makedirs'), \
-             patch('builtins.open', mock_open()), \
-             patch.object(dc.requests, 'put', side_effect=requests.exceptions.ConnectionError('boom')):
-            dc.save_and_upload_snapshot('cam1', cam, entry, '/tmp/snaps')
-        self.assertNotIn('cam1', dc._snapshot_uploaded_keys)
+        with patch.object(dc, 'cv2') as mock_cv2, patch.object(dc.requests, 'put') as mock_put:
+            mock_cv2.imencode.return_value = (True, MagicMock())
+            dc.save_and_upload_snapshot('cam1', cam, entry)
+            dc.save_and_upload_snapshot('cam1', cam, entry)
+        self.assertEqual(mock_put.call_count, 2)
 
-    def test_missing_snapshot_url_skips_upload(self):
+    def test_upload_failure_does_not_raise(self):
         cam = MagicMock()
         cam.read.return_value = 'frame'
-        entry = {'snapshot_update_required': True, 'snapshot_url': None}
-        with patch.object(dc, 'cv2'), \
-             patch.object(dc.os, 'makedirs'), \
-             patch.object(dc.requests, 'put') as mock_put:
-            dc.save_and_upload_snapshot('cam1', cam, entry, '/tmp/snaps')
-        mock_put.assert_not_called()
-        self.assertNotIn('cam1', dc._snapshot_uploaded_keys)
+        entry = {'snapshot_update_required': True, 'snapshot_url': 'https://api/snap/cam1'}
+        with patch.object(dc, 'cv2') as mock_cv2, \
+             patch.object(dc.requests, 'put', side_effect=requests.exceptions.ConnectionError('boom')):
+            mock_cv2.imencode.return_value = (True, MagicMock())
+            dc.save_and_upload_snapshot('cam1', cam, entry)  # must not raise
 
 
 if __name__ == '__main__':
