@@ -153,7 +153,7 @@ class Gateway:
         # self.__thread_handle.join()
         logger.debug("    Gateway::release() returns..")
 
-    def AR_comment_with_files(self, r, image_file, image_filename, msg, key):
+    def AR_comment_with_files_old(self, r, image_file, image_filename, msg, key):
         data = r.json()
         assert(len(data['result'][0]['camera_snapshots']) == 1) # don't know how to process when there are more than one element            
         
@@ -187,6 +187,62 @@ class Gateway:
         else:        
             logger.debug(f"[{key}] public_url : {public_url}")
 
+    def AR_comment_with_files(self, presigned_url, public_url, action_request_id, image_file, image_filename, msg, key):
+        logger.debug(f"[{key}] Presigned URL for {image_filename}: {presigned_url}")
+
+        # Upload an image file using PUT method
+        try:
+            #response = requests.put(presigned_url, files={image_filename:image_file}) <-- this method corrupts the content of original file
+            headers = {'Content-type': 'image/jpeg', 'Slug': image_filename}
+            response = requests.put(presigned_url, data=image_file, headers=headers, timeout=self.requests_timeout)
+            response.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            function_name = inspect.currentframe().f_code.co_name
+            self.print_requests_exception(function_name, e, key)    
+        else:        
+            logger.debug(f"[{key}] PUT in AR_comment_with_files() : {image_filename}")
+
+        # Register public_url for the uploaded image using POST method
+        payload = {'message':msg, 'url':public_url, 'mime_type':'image/jpeg', 'id':action_request_id}
+        comment_url = self.action_requests_url + f'/{action_request_id}/comment_with_files'        
+        try:
+            response = requests.post(comment_url, data=json.dumps(payload), headers=self.__header, timeout=self.requests_timeout)
+            response.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            function_name = inspect.currentframe().f_code.co_name
+            self.print_requests_exception(function_name, e, key)    
+        else:        
+            logger.debug(f"[{key}] public_url : {public_url}")
+
+    def AR_comment_with_files_new(self, presigned_url, public_url, action_request_id, image_file, image_filename, msg, key, mime_type='image/jpeg'):
+        # Same flow as AR_comment_with_files(), plus mime_type support so the
+        # same call path handles a video clip (mime_type='video/mp4') and not
+        # only a JPEG image. Callers that omit mime_type get byte-identical
+        # behavior to AR_comment_with_files().
+        logger.debug(f"[{key}] Presigned URL for {image_filename}: {presigned_url}")
+
+        # Upload the file (image or video) using PUT method
+        try:
+            headers = {'Content-type': mime_type, 'Slug': image_filename}
+            response = requests.put(presigned_url, data=image_file, headers=headers, timeout=self.requests_timeout)
+            response.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            function_name = inspect.currentframe().f_code.co_name
+            self.print_requests_exception(function_name, e, key)    
+        else:        
+            logger.debug(f"[{key}] PUT in AR_comment_with_files_new() : {image_filename}")
+
+        # Register public_url for the uploaded file using POST method
+        payload = {'message':msg, 'url':public_url, 'mime_type':mime_type, 'id':action_request_id}
+        comment_url = self.action_requests_url + f'/{action_request_id}/comment_with_files'        
+        try:
+            response = requests.post(comment_url, data=json.dumps(payload), headers=self.__header, timeout=self.requests_timeout)
+            response.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            function_name = inspect.currentframe().f_code.co_name
+            self.print_requests_exception(function_name, e, key)    
+        else:        
+            logger.debug(f"[{key}] public_url : {public_url}")
 
     def AR_comment(self, r, msg, key):
 
