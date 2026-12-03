@@ -113,6 +113,19 @@ services:
 # Special service for car detection for "kumho" --> this is temporary before api based config retrieval is implemented
 
 
+# The default overlay network inherits Docker's assumed 1500-byte path MTU,
+# but inter-node swarm traffic to remote sites actually transits a WireGuard
+# tunnel (wg0, MTU 1420). An overlay network that isn't told about that lower
+# ceiling can emit VXLAN-encapsulated packets too large for the tunnel, which
+# get silently dropped instead of fragmented — this is what left the jaeil_cr
+# service's Prometheus scrape path permanently broken after its last redeploy.
+# 1370 = 1420 (wg0 MTU) - 50 (VXLAN encapsulation overhead).
+networks:
+  default:
+    driver: overlay
+    driver_opts:
+      com.docker.network.driver.mtu: "1370"
+
 # REQUIRED: declare configs used by services
 configs:
   default_cfg:
