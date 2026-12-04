@@ -317,7 +317,7 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
     def test_excluded_companies_allow_list_permits_named_cctv(self):
         cfg = self.make_cfg(
             [{'access_token': 't', 'vision_node_id': 10}],
-            excluded_companies=[{'정양산업': ['allowed']}])
+            excluded_companies=[{'정양산업': [100]}])
         response = {
             'sensors': [
                 make_sensor(sensor_id=1, device_id='d1', vision_node_id=10, cctv_id=100),
@@ -334,6 +334,24 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
             result, statuses = dc.fetch_dynamic_config(cfg)
         self.assertEqual(list(result.keys()), ['정양산업_allowed'])
         self.assertEqual(statuses['정양산업_not-allowed'][0], dc.STATUS_EXCLUDED_COMPANY)
+
+    def test_excluded_companies_allow_list_matches_by_id_even_when_cctv_unresolved(self):
+        # allow_list matching happens on sensor['cctv_id'] directly, so an
+        # allow-listed id still passes the exclusion check even when the
+        # cctv itself can't be resolved -- it just falls through to
+        # unknown_cctv_id instead of excluded_company.
+        cfg = self.make_cfg(
+            [{'access_token': 't', 'vision_node_id': 10}],
+            excluded_companies=[{'정양산업': [999]}])
+        response = {
+            'sensors': [make_sensor(vision_node_id=10, cctv_id=999)],
+            'cctvs': [],
+            'vision_nodes': [{'id': 10, 'name': '정양산업'}],
+        }
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.return_value = response
+            result, statuses = dc.fetch_dynamic_config(cfg)
+        self.assertEqual(statuses['정양산업_sensordev1'][0], dc.STATUS_UNKNOWN_CCTV_ID)
 
     def test_excluded_companies_empty_allow_list_excludes_everything(self):
         cfg = self.make_cfg(
@@ -353,7 +371,7 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
     def test_excluded_companies_mixed_bare_and_allow_list_entries(self):
         cfg = self.make_cfg(
             [{'access_token': 't', 'vision_node_id': 10}],
-            excluded_companies=['정양산업', {'밤서프': ['allowed']}])
+            excluded_companies=['정양산업', {'밤서프': [101]}])
         response = {
             'sensors': [
                 make_sensor(sensor_id=1, device_id='d1', vision_node_id=10, cctv_id=100),

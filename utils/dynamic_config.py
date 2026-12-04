@@ -185,7 +185,7 @@ def _best_effort_key(company_name, cctv, sensor):
 
 def _parse_excluded_companies(raw):
     """Parse cfg.excluded_companies into {company_name: allow_list}, where
-    allow_list is the list of cctv 'desc' names exempted from the company's
+    allow_list is the list of cctv 'id' values exempted from the company's
     exclusion -- an empty list means no exemptions (every CCTV of that
     company stays excluded).
 
@@ -362,14 +362,12 @@ def fetch_dynamic_config(cfg):
                     continue # belongs to a vision node not in this group's configured list -- not in this deployment's scope at all, not even a failure row
 
                 company_name = company_name_by_node.get(sensor_node_id)
-                cctv = cctvs_by_id.get(sensor.get('cctv_id'))
+                sensor_cctv_id = sensor.get('cctv_id')
+                cctv = cctvs_by_id.get(sensor_cctv_id)
 
                 if company_name in excluded_companies:
                     allow_list = excluded_companies[company_name]
-                    cctv_name = cctv.get('desc') if cctv is not None else None
-                    # A cctv not yet resolvable (desc unknown) can't be
-                    # confirmed as allow-listed -- fail closed and exclude it.
-                    if not (cctv_name and cctv_name in allow_list):
+                    if sensor_cctv_id not in allow_list:
                         key = _best_effort_key(company_name, cctv, sensor)
                         statuses[key] = (STATUS_EXCLUDED_COMPANY, _status_info_fields(sensor, company_name, user_group_index))
                         continue
