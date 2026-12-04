@@ -51,8 +51,17 @@ docker tag $DOCKER_IMAGE_NAME_DOCKER_HUB $DOCKER_IMAGE_NAME_AWS_ECR
 rm -f ./yolo11x_cctv.pt ./yolo11x_coco.pt
 
 echo
+echo "============================================"
+echo "[4] Pushing image to AWS ECR..."
+echo "============================================"
+
+# set -e means the push below only runs once the build above has exited 0.
+aws ecr get-login-password --region ap-northeast-2 | docker login --username AWS --password-stdin 159552820182.dkr.ecr.ap-northeast-2.amazonaws.com
+docker push $DOCKER_IMAGE_NAME_AWS_ECR
+
+echo
 echo "=========================================================="
-echo "[DONE] Docker image built successfully!"
+echo "[DONE] Docker image built and pushed successfully!"
 echo "Image name for Docker Hub : $DOCKER_IMAGE_NAME_DOCKER_HUB"
 echo "Image name for AWS ECR    : $DOCKER_IMAGE_NAME_AWS_ECR"
 echo "=========================================================="
