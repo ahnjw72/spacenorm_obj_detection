@@ -183,6 +183,27 @@ def _best_effort_key(company_name, cctv, sensor):
     return f"{company}_sensor{sensor.get('device_id', sensor.get('sensor_id', 'unknown'))}"
 
 
+def _parse_excluded_companies(raw):
+    """Parse cfg.excluded_companies into {company_name: allow_list}, where
+    allow_list is the list of cctv 'desc' names exempted from the company's
+    exclusion -- an empty list means no exemptions (every CCTV of that
+    company stays excluded).
+
+    Accepts two per-entry shapes, and either may appear in the same list:
+    a bare company name string (full exclusion, no allow list) and a
+    single-key {company_name: [...]} dict (full exclusion except for the
+    named CCTVs).
+    """
+    excluded = {}
+    for entry in raw or []:
+        if isinstance(entry, dict):
+            for company_name, allow_list in entry.items():
+                excluded[company_name] = list(allow_list or [])
+        else:
+            excluded[entry] = []
+    return excluded
+
+
 def _status_info_fields(sensor, company_name, user_group_index):
     """Best-effort spacenorm_camera_info fields for a sensor that failed
     validation before build_cctv_entry() -- whatever the sensor record
@@ -280,7 +301,8 @@ def fetch_dynamic_config(cfg):
     that became a runnable cctv_ID entry, unchanged from before this
     function also tracked failures. `statuses` is {key: (status, info_fields)}
     for every OTHER sensor seen this fetch that didn't make it into `result`
-    -- a company in cfg.excluded_companies, excluded by the test_device_ids
+    -- a company in cfg.excluded_companies (and not in that company's
+    allow_list, if one is set), excluded by the test_device_ids
     dev filter, an unresolvable cctv_id, a missing private_url, an
     unresolvable vision_node, or an RTSP credential probe that exhausted
     every candidate. This is what lets the
@@ -293,7 +315,7 @@ def fetch_dynamic_config(cfg):
         return None, {}
 
     test_device_ids = getattr(cfg, 'test_device_ids', None)
-    excluded_companies = set(getattr(cfg, 'excluded_companies', None) or [])
+    excluded_companies = _parse_excluded_companies(getattr(cfg, 'excluded_companies', None))
     result = {}
     statuses = {}
     raw_responses_this_cycle = []
@@ -340,18 +362,23 @@ def fetch_dynamic_config(cfg):
                     continue # belongs to a vision node not in this group's configured list -- not in this deployment's scope at all, not even a failure row
 
                 company_name = company_name_by_node.get(sensor_node_id)
+                cctv = cctvs_by_id.get(sensor.get('cctv_id'))
 
                 if company_name in excluded_companies:
-                    key = _best_effort_key(company_name, cctvs_by_id.get(sensor.get('cctv_id')), sensor)
-                    statuses[key] = (STATUS_EXCLUDED_COMPANY, _status_info_fields(sensor, company_name, user_group_index))
-                    continue
+                    allow_list = excluded_companies[company_name]
+                    cctv_name = cctv.get('desc') if cctv is not None else None
+                    # A cctv not yet resolvable (desc unknown) can't be
+                    # confirmed as allow-listed -- fail closed and exclude it.
+                    if not (cctv_name and cctv_name in allow_list):
+                        key = _best_effort_key(company_name, cctv, sensor)
+                        statuses[key] = (STATUS_EXCLUDED_COMPANY, _status_info_fields(sensor, company_name, user_group_index))
+                        continue
 
                 if test_device_ids and sensor['device_id'] not in test_device_ids:
-                    key = _best_effort_key(company_name, cctvs_by_id.get(sensor.get('cctv_id')), sensor)
+                    key = _best_effort_key(company_name, cctv, sensor)
                     statuses[key] = (STATUS_EXCLUDED_TEST_FILTER, _status_info_fields(sensor, company_name, user_group_index))
                     continue
 
-                cctv = cctvs_by_id.get(sensor['cctv_id'])
                 if cctv is None:
                     logger.warning(f"sensor {sensor.get('sensor_id')} references unknown cctv_id {sensor.get('cctv_id')} -- marking unknown_cctv_id")
                     key = _best_effort_key(company_name, None, sensor)

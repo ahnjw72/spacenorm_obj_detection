@@ -314,6 +314,67 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
         self.assertEqual(statuses['정양산업_b'][0], dc.STATUS_EXCLUDED_COMPANY)
         self.assertEqual(statuses['정양산업_b'][1]['company_name'], '정양산업')
 
+    def test_excluded_companies_allow_list_permits_named_cctv(self):
+        cfg = self.make_cfg(
+            [{'access_token': 't', 'vision_node_id': 10}],
+            excluded_companies=[{'정양산업': ['allowed']}])
+        response = {
+            'sensors': [
+                make_sensor(sensor_id=1, device_id='d1', vision_node_id=10, cctv_id=100),
+                make_sensor(sensor_id=2, device_id='d2', vision_node_id=10, cctv_id=101),
+            ],
+            'cctvs': [
+                make_cctv(id=100, desc='allowed', private_url='rtsp://u:p@host/1'),
+                make_cctv(id=101, desc='not-allowed', private_url='rtsp://u:p@host/2'),
+            ],
+            'vision_nodes': [{'id': 10, 'name': '정양산업'}],
+        }
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.return_value = response
+            result, statuses = dc.fetch_dynamic_config(cfg)
+        self.assertEqual(list(result.keys()), ['정양산업_allowed'])
+        self.assertEqual(statuses['정양산업_not-allowed'][0], dc.STATUS_EXCLUDED_COMPANY)
+
+    def test_excluded_companies_empty_allow_list_excludes_everything(self):
+        cfg = self.make_cfg(
+            [{'access_token': 't', 'vision_node_id': 10}],
+            excluded_companies=[{'밤서프': []}])
+        response = {
+            'sensors': [make_sensor(vision_node_id=10, cctv_id=100)],
+            'cctvs': [make_cctv(id=100, desc='lobby', private_url='rtsp://u:p@host/1')],
+            'vision_nodes': [{'id': 10, 'name': '밤서프'}],
+        }
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.return_value = response
+            result, statuses = dc.fetch_dynamic_config(cfg)
+        self.assertEqual(result, {})
+        self.assertEqual(statuses['밤서프_lobby'][0], dc.STATUS_EXCLUDED_COMPANY)
+
+    def test_excluded_companies_mixed_bare_and_allow_list_entries(self):
+        cfg = self.make_cfg(
+            [{'access_token': 't', 'vision_node_id': 10}],
+            excluded_companies=['정양산업', {'밤서프': ['allowed']}])
+        response = {
+            'sensors': [
+                make_sensor(sensor_id=1, device_id='d1', vision_node_id=10, cctv_id=100),
+                make_sensor(sensor_id=2, device_id='d2', vision_node_id=20, cctv_id=101),
+            ],
+            'cctvs': [
+                make_cctv(id=100, desc='a', private_url='rtsp://u:p@host/1'),
+                make_cctv(id=101, desc='allowed', private_url='rtsp://u:p@host/2'),
+            ],
+            'vision_nodes': [
+                {'id': 10, 'name': '정양산업'},
+                {'id': 20, 'name': '밤서프'},
+            ],
+        }
+        cfg.user_groups[0]['vision_node_id'] = [10, 20]
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.return_value = response
+            result, statuses = dc.fetch_dynamic_config(cfg)
+        self.assertEqual(list(result.keys()), ['밤서프_allowed'])
+        self.assertEqual(statuses['정양산업_a'][0], dc.STATUS_EXCLUDED_COMPANY)
+
     def test_excluded_companies_empty_does_not_filter(self):
         cfg = self.make_cfg([{'access_token': 't', 'vision_node_id': 10}], excluded_companies=[])
         response = {
