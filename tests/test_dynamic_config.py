@@ -53,6 +53,7 @@ class DynamicConfigTestCase(unittest.TestCase):
 
     def setUp(self):
         dc._resolved_rtsp_credentials.clear()
+        dc._last_raw_responses.clear()
 
 
 class InjectRtspCredentialsTests(DynamicConfigTestCase):
@@ -461,6 +462,113 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
             mock_api_cls.return_value.fetch_sync_data.return_value = response
             result, statuses = dc.fetch_dynamic_config(cfg)
         self.assertEqual(set(result.keys()), {'siteA_a', 'siteB_b'})
+
+
+class GetLastRawResponsesTests(DynamicConfigTestCase):
+    def test_empty_before_any_fetch(self):
+        self.assertEqual(dc.get_last_raw_responses(), [])
+
+    def test_populated_after_successful_fetch(self):
+        cfg = SimpleNamespace(user_groups=[{'access_token': 't', 'vision_node_id': 10}],
+                               test_device_ids=None, excluded_companies=None)
+        response = {
+            'sensors': [make_sensor(vision_node_id=10, cctv_id=100)],
+            'cctvs': [make_cctv(id=100, desc='lobby', private_url='rtsp://u:p@host/1')],
+            'vision_nodes': [{'id': 10, 'name': 'acme'}],
+        }
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.return_value = response
+            dc.fetch_dynamic_config(cfg)
+
+        raw = dc.get_last_raw_responses()
+        self.assertEqual(len(raw), 1)
+        self.assertEqual(raw[0]['user_group_index'], 0)
+        self.assertEqual(raw[0]['vision_node_id'], 10)
+        self.assertEqual(raw[0]['response'], response)
+
+    def test_still_populated_when_a_group_fails_to_parse(self):
+        # Mirrors test_malformed_response_in_one_group_does_not_abort_others:
+        # the raw response must survive even though parsing failed downstream.
+        cfg = SimpleNamespace(
+            user_groups=[{'access_token': 't', 'vision_node_id': 10}],
+            test_device_ids=None, excluded_companies=None)
+        malformed_response = {
+            'sensors': [make_sensor(vision_node_id=10, cctv_id=100)],
+            'cctvs': [{'desc': 'broken', 'private_url': 'rtsp://u:p@host/1'}],
+            'vision_nodes': [{'id': 10, 'name': 'siteA'}],
+        }
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.return_value = malformed_response
+            result, statuses = dc.fetch_dynamic_config(cfg)
+        self.assertIsNone(result)
+        raw = dc.get_last_raw_responses()
+        self.assertEqual(len(raw), 1)
+        self.assertEqual(raw[0]['response'], malformed_response)
+
+    def test_group_that_fails_to_fetch_is_not_recorded(self):
+        cfg = SimpleNamespace(user_groups=[{'access_token': 't', 'vision_node_id': 1}],
+                               test_device_ids=None, excluded_companies=None)
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.return_value = None
+            dc.fetch_dynamic_config(cfg)
+        self.assertEqual(dc.get_last_raw_responses(), [])
+
+    def test_fully_failed_cycle_keeps_previous_snapshot(self):
+        # A cycle where every group fails to even reach the API (transient
+        # outage) should leave the last known-good snapshot in place rather
+        # than going blank -- "retry next period", same tolerance
+        # fetch_dynamic_config()'s None return documents for its caller.
+        cfg = SimpleNamespace(user_groups=[{'access_token': 't', 'vision_node_id': 10}],
+                               test_device_ids=None, excluded_companies=None)
+        response = {
+            'sensors': [make_sensor(vision_node_id=10, cctv_id=100)],
+            'cctvs': [make_cctv(id=100, desc='lobby', private_url='rtsp://u:p@host/1')],
+            'vision_nodes': [{'id': 10, 'name': 'acme'}],
+        }
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.return_value = response
+            dc.fetch_dynamic_config(cfg)
+
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.return_value = None
+            dc.fetch_dynamic_config(cfg)
+
+        raw = dc.get_last_raw_responses()
+        self.assertEqual(len(raw), 1)
+        self.assertEqual(raw[0]['response'], response)
+
+    def test_group_dropped_from_a_later_cycle_is_not_merged_in(self):
+        # Within a cycle where at least one OTHER group succeeds, a group
+        # that fails to fetch this cycle must not keep showing its stale
+        # data from a previous cycle.
+        cfg = SimpleNamespace(
+            user_groups=[
+                {'access_token': 't1', 'vision_node_id': 10},
+                {'access_token': 't2', 'vision_node_id': 20},
+            ],
+            test_device_ids=None, excluded_companies=None)
+        response_a = {
+            'sensors': [make_sensor(vision_node_id=10, cctv_id=100)],
+            'cctvs': [make_cctv(id=100, desc='a', private_url='rtsp://u:p@host/1')],
+            'vision_nodes': [{'id': 10, 'name': 'siteA'}],
+        }
+        response_b = {
+            'sensors': [make_sensor(vision_node_id=20, cctv_id=200)],
+            'cctvs': [make_cctv(id=200, desc='b', private_url='rtsp://u:p@host/2')],
+            'vision_nodes': [{'id': 20, 'name': 'siteB'}],
+        }
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.side_effect = [response_a, response_b]
+            dc.fetch_dynamic_config(cfg)
+
+        # Next cycle: group A fails to fetch, group B succeeds again.
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.side_effect = [None, response_b]
+            dc.fetch_dynamic_config(cfg)
+
+        raw = dc.get_last_raw_responses()
+        self.assertEqual(len(raw), 1)
+        self.assertEqual(raw[0]['vision_node_id'], 20)
 
 
 class DiffConfigsTests(unittest.TestCase):

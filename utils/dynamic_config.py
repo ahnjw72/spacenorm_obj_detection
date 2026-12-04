@@ -8,6 +8,7 @@ remove_outside_ROI(), report_via_mqtt()) is reused unchanged.
 """
 import json
 import logging
+import threading
 import time
 import urllib.parse
 
@@ -36,6 +37,21 @@ RTSP_CREDENTIAL_CANDIDATES = [
 # unreachable camera from stalling the whole dynamic-config refresh cycle
 # for 4x the default (much longer) FFmpeg RTSP connect timeout.
 RTSP_PROBE_TIMEOUT_MS = 5000
+
+# The most recent raw vision_nodes API response(s) fetch_dynamic_config()
+# received, one entry per user group, unfiltered by the validation pipeline
+# below -- backs the /dynamic_config debug endpoint (the "Show CCTV config"
+# Fleet Overview button), which re-serves exactly what the API last sent
+# rather than a derived view. Replaced wholesale on every cycle that fetches
+# at least one group successfully -- a group that stops being returned drops
+# out instead of lingering from a stale previous cycle. A cycle where EVERY
+# group fails to even reach the API (data is None for all of them) leaves
+# this cache untouched, same "retry next period" tolerance
+# fetch_dynamic_config()'s None return documents for its callers -- a
+# transient outage should leave the last known-good snapshot visible rather
+# than going blank.
+_last_raw_responses = []
+_last_raw_responses_lock = threading.Lock()
 
 # key -> (username, password) resolved once per process lifetime. Avoids
 # re-probing (and re-authenticating against the NVR) every refresh cycle
@@ -70,6 +86,24 @@ STATUS_UNKNOWN_CCTV_ID = 'unknown_cctv_id'
 STATUS_VISION_NODE_NOT_FOUND = 'vision_node_not_found'
 STATUS_EXCLUDED_TEST_FILTER = 'excluded_test_filter'
 STATUS_EXCLUDED_COMPANY = 'excluded_company'
+
+
+def get_last_raw_responses():
+    """Return the most recent raw vision_nodes API response(s) fetch_dynamic_config()
+    received, one dict per user group: {'user_group_index', 'vision_node_id',
+    'fetched_at', 'response'}. `response` is exactly the parsed JSON
+    fetch_sync_data() returned for that group -- not cctv_ID-shaped, not
+    filtered by the validation pipeline (requirement: show the whole API
+    response, failures and all).
+
+    Empty list before the first successful fetch, or for a static-method
+    site (dynamic_config_refresh_loop never runs). Otherwise reflects the
+    last cycle that had at least one group succeed -- see the
+    _last_raw_responses comment above for the total-outage carry-over
+    behavior.
+    """
+    with _last_raw_responses_lock:
+        return list(_last_raw_responses)
 
 
 def inject_rtsp_credentials(url, username, password):
@@ -262,6 +296,7 @@ def fetch_dynamic_config(cfg):
     excluded_companies = set(getattr(cfg, 'excluded_companies', None) or [])
     result = {}
     statuses = {}
+    raw_responses_this_cycle = []
     any_group_succeeded = False
 
     for user_group_index, group in enumerate(cfg.user_groups):
@@ -277,6 +312,15 @@ def fetch_dynamic_config(cfg):
         if data is None:
             logger.warning(f"user group with vision_node_id {vision_node_id} failed to fetch -- skipping this group")
             continue
+
+        # Captured before parsing below, so the raw response is still
+        # available for the debug endpoint even if parsing this group fails.
+        raw_responses_this_cycle.append({
+            'user_group_index': user_group_index,
+            'vision_node_id': vision_node_id,
+            'fetched_at': time.time(),
+            'response': data,
+        })
 
         try:
             sensors = data.get('sensors', [])
@@ -337,6 +381,10 @@ def fetch_dynamic_config(cfg):
         except (KeyError, TypeError, ValueError) as e:
             logger.error(f"Failed to parse vision_nodes sync_data response for group with vision_node_id {vision_node_id}: {e}")
             continue
+
+    if raw_responses_this_cycle:
+        with _last_raw_responses_lock:
+            _last_raw_responses[:] = raw_responses_this_cycle
 
     if not any_group_succeeded:
         return None, {}

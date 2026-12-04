@@ -4,7 +4,7 @@
   "tags": ["spacenorm_obj_detection"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "refresh": "1m",
   "time": { "from": "now-6h", "to": "now" },
   "panels": [
@@ -16,19 +16,19 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum by(instance)(up{job=\"spacenorm_obj_detection\"})",
+          "expr": "sum by(site)(label_replace(up{job=\"spacenorm_obj_detection\"}, \"site\", \"$1\", \"instance\", \"(.+):\\\\d+\"))",
           "format": "table",
           "instant": true,
           "refId": "A"
         },
         {
-          "expr": "sum by(instance)(spacenorm_detector_threads_expected{job=\"spacenorm_obj_detection\"} and on(instance) (up{job=\"spacenorm_obj_detection\"} == 1))",
+          "expr": "sum by(site)(label_replace(spacenorm_detector_threads_expected{job=\"spacenorm_obj_detection\"} and on(instance) (up{job=\"spacenorm_obj_detection\"} == 1), \"site\", \"$1\", \"instance\", \"(.+):\\\\d+\"))",
           "format": "table",
           "instant": true,
           "refId": "B"
         },
         {
-          "expr": "sum by(instance)(spacenorm_detector_threads_active{job=\"spacenorm_obj_detection\"} and on(instance) (up{job=\"spacenorm_obj_detection\"} == 1))",
+          "expr": "sum by(site)(label_replace(spacenorm_detector_threads_active{job=\"spacenorm_obj_detection\"} and on(instance) (up{job=\"spacenorm_obj_detection\"} == 1), \"site\", \"$1\", \"instance\", \"(.+):\\\\d+\"))",
           "format": "table",
           "instant": true,
           "refId": "C"
@@ -37,14 +37,13 @@
       "transformations": [
         {
           "id": "joinByField",
-          "options": { "byField": "instance", "mode": "outer" }
+          "options": { "byField": "site", "mode": "outer" }
         },
         {
           "id": "organize",
           "options": {
             "excludeByName": { "Time": true, "Time 1": true, "Time 2": true, "Time 3": true },
             "renameByName": {
-              "instance": "site",
               "Value #A": "status",
               "Value #B": "expected",
               "Value #C": "active"
@@ -71,10 +70,25 @@
               },
               { "id": "custom.cellOptions", "value": { "type": "color-background", "mode": "basic" } }
             ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "site" },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show CCTV config",
+                    "url": "/dynamic_config/${__data.fields.site}",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
-      "description": "Expected/Active come from the SAME queries as the removed 'Active vs. expected detector threads' panel, now shown per-site instead of as a time series. Each is gated with 'and on(instance) (up == 1)' at the PromQL level, so a DOWN site's row has no expected/active data at all -- not a stale or zero number, genuinely absent, matching 'meaningless to show when down'. A sustained active < expected gap on an UP site is the direct, dashboard-visible version of the 2-cameras-stuck-reconnecting pattern on jaeil_cr's second NVR unit."
+      "description": "Expected/Active come from the SAME queries as the removed 'Active vs. expected detector threads' panel, now shown per-site instead of as a time series. Each is gated with 'and on(instance) (up == 1)' at the PromQL level, so a DOWN site's row has no expected/active data at all -- not a stale or zero number, genuinely absent, matching 'meaningless to show when down'. A sustained active < expected gap on an UP site is the direct, dashboard-visible version of the 2-cameras-stuck-reconnecting pattern on jaeil_cr's second NVR unit. Each query is wrapped in label_replace(..., \"site\", \"$1\", \"instance\", \"(.+):\\\\d+\") so 'sum by(site)' yields a bare service name (e.g. spacenorm_obj_detection_cym) matching nginx.conf's $upstream_host allowlist exactly -- the raw 'instance' label carries Prometheus's scrape port suffix (:9000), which the allowlist does not. Clicking a site name opens /dynamic_config/<site> (new tab): the pretty-printed, unmodified vision_nodes API response(s) this site's dynamic-config refresh last fetched -- 404 for a static-method site or before its first successful fetch, same trust posture as the per-camera 'Show configuration' link (see spacenorm_obj_detection.py's dynamic_config_raw())."
     },
     {
       "id": 4,

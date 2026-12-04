@@ -43,6 +43,7 @@ from .utils.yolo_inference import make_yolo_annotation_file, create_yolo_model, 
 from .utils.config_loader import SpacenormConfigLoader
 from .utils.dynamic_config import (
     fetch_dynamic_config, diff_configs, requires_thread_restart, save_and_upload_snapshot,
+    get_last_raw_responses,
     STATUS_CONNECTED, STATUS_RTSP_UNREACHABLE,
 )
 from .utils.metrics import (
@@ -180,6 +181,28 @@ def camera_config(camera):
 
     body = "\n".join(html.escape(line) for line in lines)
     return Response(f"<pre>{body}</pre>", mimetype='text/html')
+
+
+@app.route("/dynamic_config")
+def dynamic_config_raw():
+    """Pretty-printed, unmodified JSON of this site's most recent vision_nodes
+    API response(s) -- the "dynamic" CCTV configuration method's raw data,
+    one entry per cfg.user_groups entry, exactly as fetch_dynamic_config()
+    last received it (not the derived cctv_ID entries /config above shows).
+    Backs the Fleet Overview dashboard's "Show CCTV config" button.
+
+    Static-method sites, or a dynamic-method site before its first
+    successful fetch, have nothing to show here.
+    """
+    raw_responses = get_last_raw_responses()
+    if not raw_responses:
+        return Response(
+            "no dynamic-config data available yet (static method, or no successful vision_nodes fetch so far)",
+            status=404,
+        )
+
+    body = json.dumps(raw_responses, indent=2, ensure_ascii=False, default=str)
+    return Response(f"<pre>{html.escape(body)}</pre>", mimetype='text/html')
 
 
 PKG_NAME = Path(__file__).parent.name
