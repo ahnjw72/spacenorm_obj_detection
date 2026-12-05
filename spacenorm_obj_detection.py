@@ -485,48 +485,54 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
                 r = cam.spacenorm_api.report('PS', cctv_ID[cam.spacenorm_device_key]['device_id'], num_detected_boxes, key)                
                 logger.info("[{}] report # {}".format(key, num_detected_boxes))
 
-                try: # to deal with the case that 'camera_snapshots' field is missing in r.json()['result'][0]
-                    if 'camera_snapshots' in r.json()['result'][0]:            
-                        if (len(r.json()['result'][0]['camera_snapshots']) > 0):                
+                try: # to deal with the case that 'camera_snapshots'/'camera_snapshot_originals' fields are missing in r.json()['result'][0]
+                    data = r.json()
+                    result0 = data['result'][0]
 
-                            # logger.info(f"[{key}] Try to add AR comment with files")
-                            
-                            # img.copy(): draw_bboxes() mutates its input in place, and img
-                            # is now cached for the /snapshot endpoint (see latest_detection_result
-                            # below) -- drawing directly on img here would leak these boxes into
-                            # the cached frame, double-drawing them when the endpoint overlays
-                            # its own boxes on top.
-                            img_for_AR = vis.draw_bboxes(img.copy(), boxes, confs, clss, types, motionesses)
-                            
-                            # key can contain '/' (e.g. "... S/G Robot #2"), which splits
-                            # the f-string below into a path with a nonexistent
-                            # subdirectory -- cv2.imwrite() then fails silently (no
-                            # exception, just no file written) and the open() a few
-                            # lines down throws FileNotFoundError, silently dropping the
-                            # snapshot despite the report having already succeeded.
-                            safe_key = key.replace('/', '_')
-                            image_filename = f'./{PKG_NAME}/AR_images/{safe_key}_{tic}.jpg'
-                            cv2.imwrite(image_filename, img_for_AR)
-            
-                            logger.info(f"[{key}] --> AR comment with files: {image_filename}")
-                            if args.detect_car_kumho:
-                                msg = f"{num_detected_boxes} car(s) detected. detected_at: {tic}"
-                            else:
-                                msg = f"{num_detected_boxes} person(s) detected. detected_at: {tic}"
+                    if args.detect_car_kumho:
+                        msg = f"{num_detected_boxes} car(s) detected. detected_at: {tic}"
+                    else:
+                        msg = f"{num_detected_boxes} person(s) detected. detected_at: {tic}"
 
-                            f = open(image_filename, 'rb')
-                            
-                            # cam.spacenorm_api.AR_comment_with_files(r, f, image_filename, msg, key)
-                            # To deal with Korean charaters in image_filename: (ref: https://chat.openai.com/share/6bb6b9c4-163e-40ca-a7a6-549a37ae5e63)
-                            cam.spacenorm_api.AR_comment_with_files(r, f, urllib.parse.quote(image_filename), msg, key)
-                            
-                            f.close()
-                            logger.debug(f"[{key}] --> Try to remove {image_filename} ({f.name})")
-                            os.remove(f.name)
-                            logger.debug("[{key}] --> Succeeded")
-                
+                    # key can contain '/' (e.g. "... S/G Robot #2"), which splits
+                    # the f-string below into a path with a nonexistent
+                    # subdirectory -- cv2.imwrite() then fails silently (no
+                    # exception, just no file written) and the open() a few
+                    # lines down throws FileNotFoundError, silently dropping the
+                    # snapshot despite the report having already succeeded.
+                    safe_key = key.replace('/', '_')
+
+                    def _upload_snapshot(field, image_tag, img_to_write):
+                        entries = result0.get(field) or []
+                        if not entries:
+                            return
+                        image_filename = f'./{PKG_NAME}/AR_images/{image_tag}_{safe_key}_{tic}.jpg'
+                        cv2.imwrite(image_filename, img_to_write)
+                        logger.info(f"[{key}] --> AR comment with {image_tag} image: {image_filename}")
+
+                        entry = entries[0]
+                        # To deal with Korean charaters in image_filename: (ref: https://chat.openai.com/share/6bb6b9c4-163e-40ca-a7a6-549a37ae5e63)
+                        with open(image_filename, 'rb') as f:
+                            cam.spacenorm_api.AR_comment_with_files(
+                                entry['presigned_url'], entry['public_url'], entry['action_request_id'],
+                                f, urllib.parse.quote(image_filename), msg, key)
+                        os.remove(image_filename)
+                        logger.debug(f"[{key}] --> Removed {image_filename}")
+
+                    # logger.info(f"[{key}] Try to add AR comment with files")
+
+                    # img.copy(): draw_bboxes() mutates its input in place, and img
+                    # is now cached for the /snapshot endpoint (see latest_detection_result
+                    # below) -- drawing directly on img here would leak these boxes into
+                    # the cached frame, double-drawing them when the endpoint overlays
+                    # its own boxes on top.
+                    img_for_AR = vis.draw_bboxes(img.copy(), boxes, confs, clss, types, motionesses)
+
+                    _upload_snapshot('camera_snapshots', 'boxed', img_for_AR)
+                    _upload_snapshot('camera_snapshot_originals', 'org', img)
+
                 except Exception as e:
-                    logger.error("[{key}] Bypassing exception from len(r.json()['result'][0]['camera_snapshots'])")
+                    logger.error(f"[{key}] Bypassing exception in snapshot upload")
                     logger.error(f"[{key}] Exception type: {type(e).__name__}")
                     logger.error(f"[{key}] Exception value: {str(e)}")
 
