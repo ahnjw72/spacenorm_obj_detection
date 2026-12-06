@@ -27,6 +27,18 @@ detections_total = Counter(
 mqtt_connected = Gauge(
     'spacenorm_mqtt_connected', 'Per-camera MQTT client connection state (0/1)', ['camera'])
 
+# Sliding-window mean of the wall-clock gap between successive detection-loop
+# passes (detector_per_cam()'s duration_betn_read_calls), updated every
+# iteration over the last 5 samples. Compared in Grafana against
+# detection_period_configured_seconds to check whether the loop is keeping
+# up with cfg.detection_period.
+detection_interval_seconds = Gauge(
+    'spacenorm_detection_interval_seconds',
+    'Mean interval between the last 5 detection-loop passes, in seconds', ['camera'])
+detection_period_configured_seconds = Gauge(
+    'spacenorm_detection_period_configured_seconds',
+    'Configured target interval between detection-loop passes (cfg.detection_period)', ['camera'])
+
 dynamic_config_last_fetch_timestamp = Gauge(
     'spacenorm_dynamic_config_last_fetch_timestamp',
     'Epoch of last successful dynamic config fetch (dynamic method only)')
@@ -131,7 +143,8 @@ def remove_camera_metrics(camera):
     remove_camera_info(camera)
     remove_camera_status(camera)
     for metric in (camera_last_frame_timestamp,
-                   camera_reconnect_attempts_total, detections_total, mqtt_connected):
+                   camera_reconnect_attempts_total, detections_total, mqtt_connected,
+                   detection_interval_seconds, detection_period_configured_seconds):
         try:
             metric.remove(camera)
         except KeyError:

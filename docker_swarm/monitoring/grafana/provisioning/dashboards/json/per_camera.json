@@ -98,6 +98,38 @@
           "legendFormat": "{{camera}}"
         }
       ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Detection period (sliding avg/5 loop passes, s)",
+      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 18 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "spacenorm_detection_interval_seconds{camera=\"$camera\"}",
+          "legendFormat": "{{camera}} actual"
+        },
+        {
+          "refId": "B",
+          "expr": "spacenorm_detection_period_configured_seconds{camera=\"$camera\"}",
+          "legendFormat": "{{camera}} configured (detection_period)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byFrameRefID", "options": "B" },
+            "properties": [
+              { "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [10, 10] } },
+              { "id": "color", "value": { "mode": "fixed", "fixedColor": "gray" } }
+            ]
+          }
+        ]
+      },
+      "description": "Actual: sliding mean of the wall-clock gap between the last 5 detection-loop passes (cam.read() -> inference -> report -> sleep cycle), updated every pass. Configured: cfg.detection_period for this camera's site, plotted as a flat reference line. The actual line should track at or below the configured line -- a sustained rise above it means the loop can't keep up within detection_period (slow inference, resource contention, RTSP stalls, etc.)."
     }
   ]
 }

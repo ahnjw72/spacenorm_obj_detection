@@ -15,6 +15,7 @@ faulthandler.dump_traceback_later(300, repeat=True)
 import os, subprocess, threading
 import time
 import random
+from collections import deque
 import datetime
 import html
 import logging
@@ -49,6 +50,7 @@ from .utils.dynamic_config import (
 from .utils.metrics import (
     start_metrics_server, detector_threads_active, detector_threads_expected,
     camera_last_frame_timestamp, detections_total, mqtt_connected,
+    detection_interval_seconds, detection_period_configured_seconds,
     set_camera_info, set_camera_status, remove_camera_metrics,
 )
 
@@ -372,13 +374,24 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
     # snapshot_update_required field).
     save_and_upload_snapshot(key, cam, cctv_ID.get(key, {}))
 
+    # SPACENORM_DETECTION_PERIOD_SEC is fixed for the process lifetime (set
+    # once in main(), before any detector thread starts -- see its module-level
+    # comment), so this is a one-time gauge set, not something that needs
+    # refreshing inside the loop below.
+    detection_period_configured_seconds.labels(camera=key).set(SPACENORM_DETECTION_PERIOD_SEC)
+
     prev_tic = time.time()
+    detection_interval_window = deque(maxlen=5)
     while stop_event is None or not stop_event.is_set():
         tic = time.time()
 
         duration_betn_read_calls = tic - prev_tic
         logger.debug(f"[{key}] duration bet'n cam.read() calls: {duration_betn_read_calls:.2f}s (detection_period = {SPACENORM_DETECTION_PERIOD_SEC}s)")
         prev_tic = tic
+
+        detection_interval_window.append(duration_betn_read_calls)
+        detection_interval_seconds.labels(camera=key).set(
+            sum(detection_interval_window) / len(detection_interval_window))
 
         img = cam.read()
 

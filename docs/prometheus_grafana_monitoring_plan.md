@@ -103,6 +103,8 @@ dead `:9000`), plus:
 | `spacenorm_camera_reconnect_attempts_total` | Counter | `camera` | The signal that was missing before the fd-leak crash — a fast-climbing counter on one camera is the early warning |
 | `spacenorm_detections_total` | Counter | `camera` | Cumulative occupancy-report events |
 | `spacenorm_mqtt_connected` | Gauge (0/1) | `camera` | Mirrors existing per-camera MQTT client state |
+| `spacenorm_detection_interval_seconds` | Gauge | `camera` | Sliding mean, over the last 5 detection-loop passes, of the wall-clock gap between passes (`detector_per_cam()`'s `duration_betn_read_calls`). Graphed against the configured target below to check whether the loop is keeping up with `cfg.detection_period`. |
+| `spacenorm_detection_period_configured_seconds` | Gauge | `camera` | `cfg.detection_period` as a Prometheus series (set once per camera thread at startup; the value is a single process-wide config, not per-camera, but labeling by `camera` lets the Per-Camera dashboard plot it alongside the actual interval for the selected `$camera` without a separate query). |
 | `spacenorm_dynamic_config_last_fetch_timestamp` | Gauge | — (dynamic method only) | Direct, dashboard-visible answer to "is `config_renew_period` actually firing" |
 | `spacenorm_dynamic_config_sensors_active` | Gauge | — (dynamic method only) | Sensor count from the last successful API fetch; tracks add/remove events over time |
 | `process_open_fds` | Gauge | — | Free via `prometheus_client`'s default `ProcessCollector`, enabled automatically once `start_http_server()` runs. This is the metric that would have shown the leak climbing toward the crash. |
