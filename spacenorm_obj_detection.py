@@ -10,7 +10,7 @@ import signal
 
 faulthandler.enable(file=sys.stderr)
 faulthandler.register(signal.SIGUSR1, all_threads=True)
-faulthandler.dump_traceback_later(60, repeat=True)
+faulthandler.dump_traceback_later(300, repeat=True)
 
 import os, subprocess, threading
 import time
@@ -628,16 +628,22 @@ def rtsp_read_watchdog(cameras, hang_sec=20):
         logger.debug(f"(now = {now}) rtsp_read_watchdog is checking cam.read() status... ")
         for key in cameras:
             cam = cameras[key]
+            hung_for = None
             with cam.read_lock:
                 if cam.read_in_progress and (cam.last_read_enter_ts > cam.last_read_return_ts):
-                    hung_for = now - cam.last_read_enter_ts
-                    if hung_for >= hang_sec and not cam.read_hang_reported:
+                    candidate_hung_for = now - cam.last_read_enter_ts
+                    if candidate_hung_for >= hang_sec and not cam.read_hang_reported:
                         cam.read_hang_reported = True
-                        logger.warning(
-                            f"[{key}] cap.read() hung for {hung_for:.1f}s"
-                        )
+                        hung_for = candidate_hung_for
                 else:
                     cam.read_hang_reported = False
+            if hung_for is not None:
+                # Dump every thread's stack outside the lock, once per hang episode
+                # (gated by read_hang_reported above) -- pinpoints exactly where the
+                # stuck cap.read() (and everything else) is sitting, instead of
+                # waiting for the next unconditional 300s faulthandler heartbeat.
+                logger.warning(f"[{key}] cap.read() hung for {hung_for:.1f}s -- dumping all-thread stacks for diagnosis")
+                faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
         time.sleep(2)
 
 def _publish_camera_info(key, entry, config_method):
