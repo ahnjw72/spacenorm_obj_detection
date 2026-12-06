@@ -3,16 +3,16 @@
 
 Standalone diagnostic tool: runs YOLO inference plus the production
 post-processing pipeline (utils/post_processing.py) over an input video,
-frame by frame (decimated to args.report_period by default, for
+frame by frame (decimated to args.detection_period by default, for
 reproducibility with the live per-camera processing cadence), and writes one
 annotated JPG per processed frame.
 
 By default, all detection parameters (conf_thresh, background thresholds,
-img_size, model, report_period, ...) are loaded exactly as the live
+img_size, model, detection_period, ...) are loaded exactly as the live
 spacenorm_obj_detection service would for a given --site: default.json,
 merged with spacenorm_cfg/behavior/overrides/<site>.json, plus
 spacenorm_cfg/cctv/cctv_<site>.json for ROI/min_obj_size_ratio when --camera
-is also given. --model, --conf_thresh and --report_period may be passed to
+is also given. --model, --conf_thresh and --detection_period may be passed to
 override those reproduced values for a specific investigation.
 
 By default, only detections at or above conf_thresh are shown (i.e. exactly
@@ -385,9 +385,9 @@ def parse_args():
                             "min_obj_size_ratio when --camera is also given.")
     parser.add_argument("--camera", default=None,
                         help="Camera name key to look up in spacenorm_cfg/cctv/cctv_<site>.json (requires --site)")
-    parser.add_argument("--report_period", type=float, default=None,
+    parser.add_argument("--detection_period", type=float, default=None,
                         help="Seconds between sampled frames (decimated using the video's own FPS). "
-                            "Default: the site's configured report_period (matches the live per-camera "
+                            "Default: the site's configured detection_period (matches the live per-camera "
                             "processing cadence). Use 0 to process every frame.")
     parser.add_argument("--output_dir", default=None,
                         help="Output directory for annotated JPGs. Default: <video_stem>_monitor/ next to the video.")
@@ -464,16 +464,16 @@ def main():
     if not cap.isOpened():
         raise SystemExit(f"Could not open video: {video_path}")
 
-    report_period = cli.report_period if cli.report_period is not None else args.report_period
+    detection_period = cli.detection_period if cli.detection_period is not None else args.detection_period
 
     fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
-    if report_period:
+    if detection_period:
         if fps <= 0:
-            raise SystemExit("Could not determine video FPS; cannot use --report_period")
-        frame_step = max(1, round(report_period * fps))
+            raise SystemExit("Could not determine video FPS; cannot use --detection_period")
+        frame_step = max(1, round(detection_period * fps))
     else:
         frame_step = 1
-    logger.info(f"Video FPS = {fps:.2f}, report_period={report_period}s -> frame_step = {frame_step}")
+    logger.info(f"Video FPS = {fps:.2f}, detection_period={detection_period}s -> frame_step = {frame_step}")
 
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     fgbg = cv2.createBackgroundSubtractorMOG2()

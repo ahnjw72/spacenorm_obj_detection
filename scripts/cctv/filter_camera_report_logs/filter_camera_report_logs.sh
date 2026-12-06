@@ -4,7 +4,7 @@
 #
 # Keeps lines mentioning "report" or "AR coment with files" (yes, "coment" is a typo
 # in the source logging code — matched verbatim on purpose), then drops the noisier
-# "inference", "report_period", and "__report():" lines.
+# "inference", "detection_period", and "__report():" lines.
 set -euo pipefail
 
 usage() {
@@ -74,7 +74,7 @@ filter_pipeline() {
   grep -F "$SITE" \
     | grep -iE "report|AR coment with files|AR comment with files" \
     | grep -v "inference" \
-    | grep -v "report_period" \
+    | grep -v "detection_period" \
     | grep -v -- "__report():"
 }
 

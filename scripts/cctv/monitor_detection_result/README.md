@@ -51,7 +51,7 @@ to what's happening in production:
 python monitor_detection_result.py \
   --video <path-to-video> \
   [--site <site-name>] [--camera <camera-name>] \
-  [--report_period <seconds>] \
+  [--detection_period <seconds>] \
   [--output_dir <dir>] \
   [--model <path>] [--conf_thresh <val>] \
   [--conf_thresh_low <val>]
@@ -64,7 +64,7 @@ python monitor_detection_result.py \
 | `--video` | yes | — | Input video file |
 | `--site` | only if `--camera` given | `None` | Site identifier (e.g. `cym`, `jaeil_cr`, `kumho`). Resolves `spacenorm_cfg/behavior/overrides/<site>.json` (merged over `default.json` if it exists) and `spacenorm_cfg/cctv/cctv_<site>.json` (for `--camera` lookup) |
 | `--camera` | no | `None` | Camera name key to look up inside `spacenorm_cfg/cctv/cctv_<site>.json`, for ROI + `min_obj_size_ratio` |
-| `--report_period` | no | the site's configured `report_period` (`default.json`, 3.0s unless overridden) | Seconds between sampled frames, decimated using the video's own FPS — reproduces the live per-camera processing cadence. Pass `0` to process every frame instead |
+| `--detection_period` | no | the site's configured `detection_period` (`default.json`, 3.0s unless overridden) | Seconds between sampled frames, decimated using the video's own FPS — reproduces the live per-camera processing cadence. Pass `0` to process every frame instead |
 | `--output_dir` | no | `<video_stem>_monitor/` next to the video | Directory the annotated JPGs are written to |
 | `--conf_thresh_low` | no | same as `conf_thresh` (config value, or `--conf_thresh` if given) | Confidence used for the raw YOLO inference pass. Lower this (e.g. `0.001`) to additionally surface sub-`conf_thresh` detections for investigation. Not a production parameter — specific to this diagnostic tool |
 | `--conf_thresh` | no | from config | Override `conf_thresh` |
@@ -136,7 +136,7 @@ the video — the motion model advances one step per output frame rather than
 per real-time frame. This is simpler and was chosen deliberately over
 continuous per-frame updates; it means the background/motion classification
 here isn't a perfect match for what production would do on the same footage
-in real time when `--report_period` skips frames.
+in real time when `--detection_period` skips frames.
 
 ---
 
@@ -197,7 +197,7 @@ e.g. `test_clip_monitor.tar.gz`, for easy download/transfer off the box.
 
 This reproduces cym's live configuration exactly (default.json + any
 `overrides/cym.json`, ROI/`min_obj_size_ratio` for `1F_dock-roadside1` from
-`cctv_cym.json`, and cym's `report_period` for frame sampling). Add
-`--report_period 2` to sample every 2 seconds instead, or `--model
+`cctv_cym.json`, and cym's `detection_period` for frame sampling). Add
+`--detection_period 2` to sample every 2 seconds instead, or `--model
 <path>`/`--conf_thresh <val>` to test a hypothetical change against the same
 site config.

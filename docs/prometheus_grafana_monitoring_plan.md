@@ -158,7 +158,7 @@ separate container):
    cache (`boxes`/`confs`/`clss`/`types`/`motionesses`), updated once at the
    end of each `detector_per_cam()` loop iteration — negligible cost, it's
    just stashing values already computed for the existing report/log path,
-   not an extra inference run. The overlay can be up to one `report_period`
+   not an extra inference run. The overlay can be up to one `detection_period`
    (2–3s) stale relative to the brand-new frame it's drawn on; acceptable
    for a human glancing at a dashboard, not used for anything time-critical.
 4. Encode as JPEG and return it directly as the HTTP response

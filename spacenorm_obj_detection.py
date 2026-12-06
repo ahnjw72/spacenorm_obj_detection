@@ -257,7 +257,7 @@ BACKGROUND_THRESH3 = 0.0 # smaller than this value means the bb is surely backgr
 
 """
  
-SPACENORM_REPORT_PERIOD_SEC = 3.0 # default target interval between report checks; overridden from cfg.report_period in main() before any thread starts, and never mutated afterwards
+SPACENORM_DETECTION_PERIOD_SEC = 3.0 # default target interval between detection checks; overridden from cfg.detection_period in main() before any thread starts, and never mutated afterwards
 
 SPACENORM_HEARTBEAT_PERIOD_SEC = 300 # every 5 minutes
 
@@ -377,7 +377,7 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
         tic = time.time()
 
         duration_betn_read_calls = tic - prev_tic
-        logger.debug(f"[{key}] duration bet'n cam.read() calls: {duration_betn_read_calls:.2f}s (report_period = {SPACENORM_REPORT_PERIOD_SEC}s)")
+        logger.debug(f"[{key}] duration bet'n cam.read() calls: {duration_betn_read_calls:.2f}s (detection_period = {SPACENORM_DETECTION_PERIOD_SEC}s)")
         prev_tic = tic
 
         img = cam.read()
@@ -595,11 +595,11 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
         logger.debug(f"[{key}]   inference({time_for_inference*1000:.2f}ms) + postprocessing({time_for_postprocessing*1000:.2f}ms) + report({time_for_report*1000:.2f}ms)")
         logger.info(f"[{key}] Total frame rate : {fps:.2f} fps\n")
         
-        remaining_time = SPACENORM_REPORT_PERIOD_SEC - tic_toc
+        remaining_time = SPACENORM_DETECTION_PERIOD_SEC - tic_toc
         if remaining_time > 0:
             time.sleep(remaining_time)
         else:
-            logger.warning("[{}] iteration took {:.2f}s, exceeding SPACENORM_REPORT_PERIOD_SEC (= {}s) -- proceeding without extra sleep".format(key, tic_toc, SPACENORM_REPORT_PERIOD_SEC))
+            logger.warning("[{}] iteration took {:.2f}s, exceeding SPACENORM_DETECTION_PERIOD_SEC (= {}s) -- proceeding without extra sleep".format(key, tic_toc, SPACENORM_DETECTION_PERIOD_SEC))
 
         accumulated_time += time.time() - tic
 
@@ -1035,12 +1035,12 @@ def init_cctv_data(cfg_filepath):
 #=======================================================================================================
 
 def main():
-    global spacenorm_key_list, SPACENORM_REPORT_PERIOD_SEC
+    global spacenorm_key_list, SPACENORM_DETECTION_PERIOD_SEC
 
     loader = SpacenormConfigLoader()
     cfg = loader.load()
 
-    SPACENORM_REPORT_PERIOD_SEC = cfg.report_period
+    SPACENORM_DETECTION_PERIOD_SEC = cfg.detection_period
 
     stream_handler = logging.StreamHandler(sys.stdout)
     stream_handler.setLevel(cfg.log_level)
