@@ -189,19 +189,9 @@ def _parse_excluded_companies(raw):
     exclusion -- an empty list means no exemptions (every CCTV of that
     company stays excluded).
 
-    Accepts two per-entry shapes, and either may appear in the same list:
-    a bare company name string (full exclusion, no allow list) and a
-    single-key {company_name: [...]} dict (full exclusion except for the
-    named CCTVs).
+    `raw` is a {company_name: [...]} dict as stored in the JSON config.
     """
-    excluded = {}
-    for entry in raw or []:
-        if isinstance(entry, dict):
-            for company_name, allow_list in entry.items():
-                excluded[company_name] = list(allow_list or [])
-        else:
-            excluded[entry] = []
-    return excluded
+    return {company_name: list(allow_list or []) for company_name, allow_list in (raw or {}).items()}
 
 
 def _status_info_fields(sensor, company_name, user_group_index):

@@ -291,7 +291,7 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
 
     def test_excluded_companies_filters_to_excluded_status(self):
         cfg = self.make_cfg(
-            [{'access_token': 't', 'vision_node_id': 10}], excluded_companies=['정양산업'])
+            [{'access_token': 't', 'vision_node_id': 10}], excluded_companies={'정양산업': []})
         response = {
             'sensors': [
                 make_sensor(sensor_id=1, device_id='d1', vision_node_id=10, cctv_id=100),
@@ -317,7 +317,7 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
     def test_excluded_companies_allow_list_permits_named_cctv(self):
         cfg = self.make_cfg(
             [{'access_token': 't', 'vision_node_id': 10}],
-            excluded_companies=[{'정양산업': [100]}])
+            excluded_companies={'정양산업': [100]})
         response = {
             'sensors': [
                 make_sensor(sensor_id=1, device_id='d1', vision_node_id=10, cctv_id=100),
@@ -342,7 +342,7 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
         # unknown_cctv_id instead of excluded_company.
         cfg = self.make_cfg(
             [{'access_token': 't', 'vision_node_id': 10}],
-            excluded_companies=[{'정양산업': [999]}])
+            excluded_companies={'정양산업': [999]})
         response = {
             'sensors': [make_sensor(vision_node_id=10, cctv_id=999)],
             'cctvs': [],
@@ -356,7 +356,7 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
     def test_excluded_companies_empty_allow_list_excludes_everything(self):
         cfg = self.make_cfg(
             [{'access_token': 't', 'vision_node_id': 10}],
-            excluded_companies=[{'밤서프': []}])
+            excluded_companies={'밤서프': []})
         response = {
             'sensors': [make_sensor(vision_node_id=10, cctv_id=100)],
             'cctvs': [make_cctv(id=100, desc='lobby', private_url='rtsp://u:p@host/1')],
@@ -368,10 +368,10 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
         self.assertEqual(result, {})
         self.assertEqual(statuses['밤서프_lobby'][0], dc.STATUS_EXCLUDED_COMPANY)
 
-    def test_excluded_companies_mixed_bare_and_allow_list_entries(self):
+    def test_excluded_companies_mixed_empty_and_nonempty_allow_lists(self):
         cfg = self.make_cfg(
             [{'access_token': 't', 'vision_node_id': 10}],
-            excluded_companies=['정양산업', {'밤서프': [101]}])
+            excluded_companies={'정양산업': [], '밤서프': [101]})
         response = {
             'sensors': [
                 make_sensor(sensor_id=1, device_id='d1', vision_node_id=10, cctv_id=100),
@@ -394,7 +394,7 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
         self.assertEqual(statuses['정양산업_a'][0], dc.STATUS_EXCLUDED_COMPANY)
 
     def test_excluded_companies_empty_does_not_filter(self):
-        cfg = self.make_cfg([{'access_token': 't', 'vision_node_id': 10}], excluded_companies=[])
+        cfg = self.make_cfg([{'access_token': 't', 'vision_node_id': 10}], excluded_companies={})
         response = {
             'sensors': [make_sensor(vision_node_id=10, cctv_id=100)],
             'cctvs': [make_cctv(id=100, desc='lobby', private_url='rtsp://u:p@host/1')],
