@@ -28,6 +28,18 @@ from .metrics import camera_reconnect_attempts_total
 # same frame for days with no read error, while every existing health signal
 # (thread-alive, last-frame-timestamp) only checks that cap.read() succeeded,
 # not that its content changed.
+# Read/open timeout for the FFmpeg-backend RTSP fallback in
+# open_rtsp_universal() below. OpenCV/FFmpeg's plain cv2.VideoCapture(uri)
+# has no timeout by default -- if the source stalls without a clean TCP
+# close (dropped packets, NAT/keepalive expiry), cap.read() blocks
+# indefinitely in native code, with no way for Python to interrupt it.
+# Confirmed live: rtsp_read_watchdog()'s stack dumps repeatedly land on
+# exactly this read() call during multi-minute hangs. FFmpeg-backend-only
+# (CAP_PROP_OPEN_TIMEOUT_MSEC / CAP_PROP_READ_TIMEOUT_MSEC are AVOptions the
+# GStreamer backend doesn't understand -- setting them on a GStreamer-backed
+# capture is a silent no-op, so this only applies to the FFmpeg fallback).
+RTSP_FFMPEG_TIMEOUT_MSEC = 5000
+
 STALE_FRAME_TIMEOUT_SEC = 60
 # Downsample stride for the staleness fingerprint. A real camera frame never
 # repeats bit-for-bit across reads (sensor noise and compression artifacts
@@ -275,7 +287,16 @@ def open_rtsp_universal(key, uri, timeout_ms=10000): # Try to open RTSP stream w
 
     # 2. Fallback to FFmpeg (The 'Old Reliable')
     cap.release()
-    cap = cv2.VideoCapture(uri) # Default OpenCV backend (FFmpeg)
+    # The timeout properties must be passed in through VideoCapture's `params`
+    # argument, not set() afterward -- confirmed empirically: cap.set() on a
+    # VideoCapture with no backend/source attached yet returns False and is
+    # silently dropped (OpenCV then falls back to its own internal 30s
+    # default), while the same properties passed via `params` here are
+    # actually honored.
+    cap = cv2.VideoCapture(uri, cv2.CAP_FFMPEG, [
+        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, RTSP_FFMPEG_TIMEOUT_MSEC,
+        cv2.CAP_PROP_READ_TIMEOUT_MSEC, RTSP_FFMPEG_TIMEOUT_MSEC,
+    ]) # Default OpenCV backend (FFmpeg), with a bounded read/open timeout
     logger.info(f"[{key}] GStreamer failed or timed out. Falling back to FFmpeg...")
     
     if cap.isOpened():
