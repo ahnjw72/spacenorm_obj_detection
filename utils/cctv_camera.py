@@ -28,17 +28,26 @@ from .metrics import camera_reconnect_attempts_total
 # same frame for days with no read error, while every existing health signal
 # (thread-alive, last-frame-timestamp) only checks that cap.read() succeeded,
 # not that its content changed.
-# Read/open timeout for the FFmpeg-backend RTSP fallback in
-# open_rtsp_universal() below. OpenCV/FFmpeg's plain cv2.VideoCapture(uri)
-# has no timeout by default -- if the source stalls without a clean TCP
-# close (dropped packets, NAT/keepalive expiry), cap.read() blocks
-# indefinitely in native code, with no way for Python to interrupt it.
-# Confirmed live: rtsp_read_watchdog()'s stack dumps repeatedly land on
-# exactly this read() call during multi-minute hangs. FFmpeg-backend-only
-# (CAP_PROP_OPEN_TIMEOUT_MSEC / CAP_PROP_READ_TIMEOUT_MSEC are AVOptions the
-# GStreamer backend doesn't understand -- setting them on a GStreamer-backed
-# capture is a silent no-op, so this only applies to the FFmpeg fallback).
-RTSP_FFMPEG_TIMEOUT_MSEC = 5000
+# Read/open timeout for both RTSP backends tried in open_rtsp_universal()
+# below. Neither backend bounds cap.read() by default -- if the source
+# stalls without a clean TCP close (dropped packets, NAT/keepalive expiry),
+# the call blocks indefinitely in native code, with no way for Python to
+# interrupt it. Confirmed live: rtsp_read_watchdog()'s stack dumps repeatedly
+# land on exactly this read() call during multi-minute hangs, and in
+# production essentially every camera actually connects via GStreamer, not
+# the FFmpeg fallback (the initial version of this fix only covered FFmpeg,
+# on the mistaken assumption these are FFmpeg-specific AVOptions -- they are
+# in fact generic cv2.VideoCapture properties: cap_gstreamer.cpp implements
+# the same two enum values, bounding gst_app_sink_try_pull_sample()'s wait
+# for a completed buffer instead of OpenCV's own 30s internal default).
+# Known gap even with this set: it bounds the appsink-side wait for an
+# already-produced buffer, not an upstream element (rtspsrc) stuck in its
+# own blocking socket read before any buffer is produced at all -- there is
+# no confirmed, safe way to interrupt that from here (the codebase's own
+# release() deliberately avoids calling cap.release() from a thread other
+# than the one currently blocked inside cap.read(), since cv2.VideoCapture
+# is not thread-safe for concurrent access).
+RTSP_READ_TIMEOUT_MSEC = 5000
 
 STALE_FRAME_TIMEOUT_SEC = 60
 # Downsample stride for the staleness fingerprint. A real camera frame never
@@ -271,8 +280,11 @@ def open_rtsp_universal(key, uri, timeout_ms=10000): # Try to open RTSP stream w
     # 1. Try GStreamer (Optimized)
     logger.debug(f"[{key}] Attempting GStreamer: {uri}")
     pipeline = get_gst_pipeline(uri)
-    cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
-    
+    cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER, [
+        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, RTSP_READ_TIMEOUT_MSEC,
+        cv2.CAP_PROP_READ_TIMEOUT_MSEC, RTSP_READ_TIMEOUT_MSEC,
+    ])
+
     start_time = time.time()    
     logger.debug(f"[{key}] Waiting for GStreamer backend to open...")
     while time.time() - start_time < (timeout_ms / 1000):
@@ -294,8 +306,8 @@ def open_rtsp_universal(key, uri, timeout_ms=10000): # Try to open RTSP stream w
     # default), while the same properties passed via `params` here are
     # actually honored.
     cap = cv2.VideoCapture(uri, cv2.CAP_FFMPEG, [
-        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, RTSP_FFMPEG_TIMEOUT_MSEC,
-        cv2.CAP_PROP_READ_TIMEOUT_MSEC, RTSP_FFMPEG_TIMEOUT_MSEC,
+        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, RTSP_READ_TIMEOUT_MSEC,
+        cv2.CAP_PROP_READ_TIMEOUT_MSEC, RTSP_READ_TIMEOUT_MSEC,
     ]) # Default OpenCV backend (FFmpeg), with a bounded read/open timeout
     logger.info(f"[{key}] GStreamer failed or timed out. Falling back to FFmpeg...")
     
