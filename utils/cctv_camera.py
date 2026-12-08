@@ -280,12 +280,22 @@ def open_rtsp_universal(key, uri, timeout_ms=10000): # Try to open RTSP stream w
     # 1. Try GStreamer (Optimized)
     logger.debug(f"[{key}] Attempting GStreamer: {uri}")
     pipeline = get_gst_pipeline(uri)
+    # CAP_PROP_OPEN_TIMEOUT_MSEC deliberately NOT set here: the while loop
+    # below already gives the open/negotiate sequence a full timeout_ms
+    # (10s) budget via repeated isOpened()/grab() polling. Setting
+    # CAP_PROP_OPEN_TIMEOUT_MSEC caps OpenCV's own internal connect wait
+    # *inside* the constructor call itself, before the polling loop ever
+    # runs -- confirmed live: at 5000ms, cameras whose real RTSP
+    # auth-retry + HEVC decoder negotiation took 5-9s (comfortably inside
+    # the intended 10s budget) started failing over to FFmpeg that
+    # previously connected via GStreamer every time. READ_TIMEOUT_MSEC is
+    # the one that matters for the actual bug (a steady-state read()
+    # stalling after the connection is already up), so only that is set.
     cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER, [
-        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, RTSP_READ_TIMEOUT_MSEC,
         cv2.CAP_PROP_READ_TIMEOUT_MSEC, RTSP_READ_TIMEOUT_MSEC,
     ])
 
-    start_time = time.time()    
+    start_time = time.time()
     logger.debug(f"[{key}] Waiting for GStreamer backend to open...")
     while time.time() - start_time < (timeout_ms / 1000):
         if cap.isOpened():
