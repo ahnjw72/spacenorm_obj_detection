@@ -166,7 +166,52 @@ def resolve_rtsp_uri(key, private_url, candidates=RTSP_CREDENTIAL_CANDIDATES, ti
     return None
 
 
-def _best_effort_key(company_name, cctv, sensor):
+def _base_cctv_key(company_name, cctv):
+    """The "<company_name>_<desc-or-id>" key shape shared by build_cctv_entry()
+    and _best_effort_key() -- factored out so collision detection
+    (_find_colliding_base_keys()) and both key-builders derive the exact same
+    string for a given (company_name, cctv) pair.
+    """
+    return f"{company_name}_{cctv['desc']}" if cctv.get('desc') else f"{company_name}_{cctv['id']}"
+
+
+def _find_colliding_base_keys(parsed_groups):
+    """Return the set of base keys (see _base_cctv_key()) that more than one
+    DISTINCT cctv id maps to across the whole site this fetch cycle -- e.g.
+    two different cctvs under the same company sharing an identical desc
+    (observed: two "정양산업" cctvs both desc'd "cym_rnd@abc.com"). Without
+    disambiguation, build_cctv_entry()/_best_effort_key() would compute the
+    identical key for both, and result[key]/statuses[key] = entry silently
+    drops all but the last one processed -- the dropped camera never gets a
+    detector thread or a snapshot upload, with nothing in the logs to say why.
+
+    `parsed_groups` is the list of (user_group_index, access_token,
+    vision_node_id, sensors, cctvs_by_id, company_name_by_node,
+    group_vision_node_ids) tuples fetch_dynamic_config() has already
+    structurally parsed -- this is a read-only pass over that same data
+    before any entry is built, so build_cctv_entry() can disambiguate the key
+    (and therefore the resolve_rtsp_uri() credential-cache key, which is
+    keyed by the same string) from the start rather than discovering the
+    collision only after one camera's cache entry has already leaked into
+    the other's lookup.
+    """
+    cctv_ids_by_base_key = {}
+    for _, _, _, sensors, cctvs_by_id, company_name_by_node, group_vision_node_ids in parsed_groups:
+        for sensor in sensors:
+            sensor_node_id = sensor.get('vision_node_id')
+            if sensor_node_id not in group_vision_node_ids:
+                continue
+            company_name = company_name_by_node.get(sensor_node_id)
+            cctv = cctvs_by_id.get(sensor.get('cctv_id'))
+            if company_name is None or cctv is None:
+                continue
+            base_key = _base_cctv_key(company_name, cctv)
+            cctv_ids_by_base_key.setdefault(base_key, set()).add(cctv['id'])
+
+    return {key for key, ids in cctv_ids_by_base_key.items() if len(ids) > 1}
+
+
+def _best_effort_key(company_name, cctv, sensor, collision_base_keys=()):
     """Return a dashboard row key for a sensor that failed validation before
     build_cctv_entry() could run, using the same "<company_name>_<desc-or-id>"
     scheme when enough data resolved to use it -- so a camera that starts out
@@ -174,13 +219,17 @@ def _best_effort_key(company_name, cctv, sensor):
     Degrades to a sensor-identified placeholder when company_name and/or cctv
     themselves are what's missing (unknown_cctv_id / vision_node_not_found),
     in which case the key necessarily changes once the sensor resolves.
+
+    `collision_base_keys` disambiguates the same way build_cctv_entry() does
+    (see _find_colliding_base_keys()) -- two different cctvs that fail
+    validation under the identical company+desc would otherwise silently
+    overwrite each other's status row too.
     """
     company = company_name or f"vn{sensor.get('vision_node_id', 'unknown')}"
-    if cctv is not None and cctv.get('desc'):
-        return f"{company}_{cctv['desc']}"
-    if cctv is not None:
-        return f"{company}_{cctv['id']}"
-    return f"{company}_sensor{sensor.get('device_id', sensor.get('sensor_id', 'unknown'))}"
+    if cctv is None:
+        return f"{company}_sensor{sensor.get('device_id', sensor.get('sensor_id', 'unknown'))}"
+    base_key = _base_cctv_key(company, cctv)
+    return f"{base_key}_{cctv['id']}" if base_key in collision_base_keys else base_key
 
 
 def _parse_excluded_companies(raw):
@@ -209,7 +258,7 @@ def _status_info_fields(sensor, company_name, user_group_index):
     }
 
 
-def build_cctv_entry(company_name, sensor, cctv, access_token, user_group_index):
+def build_cctv_entry(company_name, sensor, cctv, access_token, user_group_index, collision_base_keys=()):
     """Build one cctv_ID[key]-shaped dict from a (sensor, cctv) pair.
 
     key is constructed as "<company_name>_<desc>" (requirement 9), falling
@@ -217,17 +266,24 @@ def build_cctv_entry(company_name, sensor, cctv, access_token, user_group_index)
     cctvs all have desc="" (e.g. every 대영빌딩 camera observed), which
     otherwise collapses every one of that company's cameras onto the same
     key and silently drops all but the last one processed (result[key] =
-    entry overwrites). cctv['id'] is guaranteed unique and present (it's
-    the key fetch_dynamic_config() builds cctvs_by_id from), so it's a safe
-    disambiguator that doesn't change the key for any camera with a real
-    desc.
+    entry overwrites).
+
+    That same collapse can also happen with a non-empty desc, when two
+    different cctvs under the same company happen to share an identical
+    desc (observed: two "정양산업" test cameras both desc'd
+    "cym_rnd@abc.com"). `collision_base_keys` is the
+    _find_colliding_base_keys() result fetch_dynamic_config() computes
+    across the whole site before building any entry; when this cctv's base
+    key is in that set, its guaranteed-unique cctv['id'] is appended to
+    disambiguate it from the other cctv(s) sharing the same base key.
 
     Returns (key, None) when private_url has no embedded credentials and
     none of the RTSP_CREDENTIAL_CANDIDATES authenticated -- the caller
     should skip adding this camera this cycle and let it retry next refresh,
     rather than configuring a URI already known not to work.
     """
-    key = f"{company_name}_{cctv['desc']}" if cctv['desc'] else f"{company_name}_{cctv['id']}"
+    base_key = _base_cctv_key(company_name, cctv)
+    key = f"{base_key}_{cctv['id']}" if base_key in collision_base_keys else base_key
 
     uri = resolve_rtsp_uri(key, cctv['private_url'])
     if uri is None:
@@ -300,6 +356,17 @@ def fetch_dynamic_config(cfg):
     CCTV configuration dashboard show every sensor the VisionNode API maps
     to this deployment, not just the ones currently running, with a cause
     for each one that isn't.
+
+    Runs in two passes over the fetched groups rather than one: a first pass
+    fetches and structurally parses each group's response (sensors/cctvs/
+    vision_nodes), then _find_colliding_base_keys() scans the parsed data for
+    cctvs that would otherwise compute an identical key (see
+    build_cctv_entry()), and only then does the second pass actually build
+    entries/statuses, with that collision set available to disambiguate from
+    the start. This ordering matters: build_cctv_entry() feeds its key into
+    resolve_rtsp_uri()'s credential cache, so discovering a collision only
+    after one cctv's entry is already built would mean its cached
+    credentials could leak into the other cctv's lookup first.
     """
     if not cfg.user_groups:
         logger.warning("cfg.user_groups is empty -- nothing to fetch in dynamic config method")
@@ -311,6 +378,7 @@ def fetch_dynamic_config(cfg):
     statuses = {}
     raw_responses_this_cycle = []
     any_group_succeeded = False
+    parsed_groups = []
 
     for user_group_index, group in enumerate(cfg.user_groups):
         access_token = group['access_token']
@@ -346,7 +414,25 @@ def fetch_dynamic_config(cfg):
             # one node and would mislabel every other node's sensors.
             company_name_by_node = {n['id']: n['name'] for n in data.get('vision_nodes', [])}
             # security_regions is deliberately ignored (requirement 10).
+        except (KeyError, TypeError, ValueError) as e:
+            logger.error(f"Failed to parse vision_nodes sync_data response for group with vision_node_id {vision_node_id}: {e}")
+            continue
 
+        parsed_groups.append((user_group_index, access_token, vision_node_id,
+                               sensors, cctvs_by_id, company_name_by_node, group_vision_node_ids))
+
+    if raw_responses_this_cycle:
+        with _last_raw_responses_lock:
+            _last_raw_responses[:] = raw_responses_this_cycle
+
+    if not parsed_groups:
+        return None, {}
+
+    collision_base_keys = _find_colliding_base_keys(parsed_groups)
+
+    for (user_group_index, access_token, vision_node_id,
+         sensors, cctvs_by_id, company_name_by_node, group_vision_node_ids) in parsed_groups:
+        try:
             for sensor in sensors:
                 sensor_node_id = sensor.get('vision_node_id')
                 if sensor_node_id not in group_vision_node_ids:
@@ -359,34 +445,34 @@ def fetch_dynamic_config(cfg):
                 if company_name in excluded_companies:
                     allow_list = excluded_companies[company_name]
                     if sensor_cctv_id not in allow_list:
-                        key = _best_effort_key(company_name, cctv, sensor)
+                        key = _best_effort_key(company_name, cctv, sensor, collision_base_keys)
                         statuses[key] = (STATUS_EXCLUDED_COMPANY, _status_info_fields(sensor, company_name, user_group_index))
                         continue
 
                 if test_device_ids and sensor['device_id'] not in test_device_ids:
-                    key = _best_effort_key(company_name, cctv, sensor)
+                    key = _best_effort_key(company_name, cctv, sensor, collision_base_keys)
                     statuses[key] = (STATUS_EXCLUDED_TEST_FILTER, _status_info_fields(sensor, company_name, user_group_index))
                     continue
 
                 if cctv is None:
                     logger.warning(f"sensor {sensor.get('sensor_id')} references unknown cctv_id {sensor.get('cctv_id')} -- marking unknown_cctv_id")
-                    key = _best_effort_key(company_name, None, sensor)
+                    key = _best_effort_key(company_name, None, sensor, collision_base_keys)
                     statuses[key] = (STATUS_UNKNOWN_CCTV_ID, _status_info_fields(sensor, company_name, user_group_index))
                     continue
 
                 if not cctv.get('private_url'):
                     logger.warning(f"sensor {sensor.get('sensor_id')} / cctv {cctv.get('id')} has no private_url -- marking no_private_url")
-                    key = _best_effort_key(company_name, cctv, sensor)
+                    key = _best_effort_key(company_name, cctv, sensor, collision_base_keys)
                     statuses[key] = (STATUS_NO_PRIVATE_URL, _status_info_fields(sensor, company_name, user_group_index))
                     continue
 
                 if company_name is None:
                     logger.warning(f"sensor {sensor.get('sensor_id')} references vision_node_id {sensor_node_id} not present in vision_nodes list -- marking vision_node_not_found")
-                    key = _best_effort_key(None, cctv, sensor)
+                    key = _best_effort_key(None, cctv, sensor, collision_base_keys)
                     statuses[key] = (STATUS_VISION_NODE_NOT_FOUND, _status_info_fields(sensor, None, user_group_index))
                     continue
 
-                key, entry = build_cctv_entry(company_name, sensor, cctv, access_token, user_group_index)
+                key, entry = build_cctv_entry(company_name, sensor, cctv, access_token, user_group_index, collision_base_keys)
                 if entry is None:
                     # RTSP credential probe exhausted all candidates -- retry next refresh
                     statuses[key] = (STATUS_CREDENTIAL_UNRESOLVED, _status_info_fields(sensor, company_name, user_group_index))
@@ -397,10 +483,6 @@ def fetch_dynamic_config(cfg):
         except (KeyError, TypeError, ValueError) as e:
             logger.error(f"Failed to parse vision_nodes sync_data response for group with vision_node_id {vision_node_id}: {e}")
             continue
-
-    if raw_responses_this_cycle:
-        with _last_raw_responses_lock:
-            _last_raw_responses[:] = raw_responses_this_cycle
 
     if not any_group_succeeded:
         return None, {}

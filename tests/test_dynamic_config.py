@@ -149,6 +149,52 @@ class BestEffortKeyTests(unittest.TestCase):
         key = dc._best_effort_key(None, None, sensor)
         self.assertEqual(key, 'vn7_sensor55')
 
+    def test_collision_base_key_appends_cctv_id(self):
+        key = dc._best_effort_key(
+            'acme', make_cctv(id=5, desc='lobby'), make_sensor(),
+            collision_base_keys={'acme_lobby'})
+        self.assertEqual(key, 'acme_lobby_5')
+
+    def test_non_colliding_base_key_unaffected_by_collision_set(self):
+        key = dc._best_effort_key(
+            'acme', make_cctv(id=5, desc='lobby'), make_sensor(),
+            collision_base_keys={'other_key'})
+        self.assertEqual(key, 'acme_lobby')
+
+
+class FindCollidingBaseKeysTests(unittest.TestCase):
+    def make_parsed_group(self, sensors, cctvs, vision_nodes, group_vision_node_ids):
+        company_name_by_node = {n['id']: n['name'] for n in vision_nodes}
+        cctvs_by_id = {c['id']: c for c in cctvs}
+        return (0, 'tok', group_vision_node_ids, sensors, cctvs_by_id, company_name_by_node, group_vision_node_ids)
+
+    def test_no_collision_when_descs_differ(self):
+        parsed = [self.make_parsed_group(
+            sensors=[make_sensor(vision_node_id=10, cctv_id=100), make_sensor(vision_node_id=10, cctv_id=101)],
+            cctvs=[make_cctv(id=100, desc='a'), make_cctv(id=101, desc='b')],
+            vision_nodes=[{'id': 10, 'name': 'acme'}],
+            group_vision_node_ids=[10],
+        )]
+        self.assertEqual(dc._find_colliding_base_keys(parsed), set())
+
+    def test_collision_when_two_cctvs_share_company_and_desc(self):
+        parsed = [self.make_parsed_group(
+            sensors=[make_sensor(vision_node_id=10, cctv_id=157), make_sensor(vision_node_id=10, cctv_id=185)],
+            cctvs=[make_cctv(id=157, desc='cym_rnd@abc.com'), make_cctv(id=185, desc='cym_rnd@abc.com')],
+            vision_nodes=[{'id': 10, 'name': '정양산업'}],
+            group_vision_node_ids=[10],
+        )]
+        self.assertEqual(dc._find_colliding_base_keys(parsed), {'정양산업_cym_rnd@abc.com'})
+
+    def test_same_desc_in_different_companies_does_not_collide(self):
+        parsed = [self.make_parsed_group(
+            sensors=[make_sensor(vision_node_id=10, cctv_id=100), make_sensor(vision_node_id=20, cctv_id=200)],
+            cctvs=[make_cctv(id=100, desc='lobby'), make_cctv(id=200, desc='lobby')],
+            vision_nodes=[{'id': 10, 'name': 'acme'}, {'id': 20, 'name': 'other'}],
+            group_vision_node_ids=[10, 20],
+        )]
+        self.assertEqual(dc._find_colliding_base_keys(parsed), set())
+
 
 class StatusInfoFieldsTests(unittest.TestCase):
     def test_fields_with_company_name(self):
@@ -223,6 +269,34 @@ class BuildCctvEntryTests(DynamicConfigTestCase):
             key, entry = dc.build_cctv_entry('acme', make_sensor(), cctv, 'tok', 0)
         self.assertIsNone(entry)
         self.assertEqual(key, 'acme_lobby')
+
+    def test_key_disambiguated_when_base_key_collides(self):
+        cctv = make_cctv(id=157, desc='cym_rnd@abc.com', private_url='rtsp://u:p@host/1')
+        key, entry = dc.build_cctv_entry(
+            '정양산업', make_sensor(), cctv, 'tok', 0,
+            collision_base_keys={'정양산업_cym_rnd@abc.com'})
+        self.assertEqual(key, '정양산업_cym_rnd@abc.com_157')
+        self.assertEqual(entry['id'], 157)
+
+    def test_non_colliding_key_unaffected_by_collision_set(self):
+        cctv = make_cctv(id=157, desc='cym_rnd@abc.com', private_url='rtsp://u:p@host/1')
+        key, _ = dc.build_cctv_entry(
+            '정양산업', make_sensor(), cctv, 'tok', 0,
+            collision_base_keys={'unrelated_key'})
+        self.assertEqual(key, '정양산업_cym_rnd@abc.com')
+
+    def test_collision_disambiguation_uses_own_resolve_rtsp_uri_cache_key(self):
+        # Regression guard for the credential-cache cross-contamination risk:
+        # build_cctv_entry() must pass the DISAMBIGUATED key into
+        # resolve_rtsp_uri(), not the raw collapsing base key -- otherwise
+        # two different cctvs sharing a desc would share a credential-cache
+        # entry too.
+        cctv = make_cctv(id=157, desc='cym_rnd@abc.com', private_url='rtsp://host/no-creds')
+        with patch.object(dc, 'resolve_rtsp_uri', return_value='rtsp://resolved') as mock_resolve:
+            dc.build_cctv_entry(
+                '정양산업', make_sensor(), cctv, 'tok', 0,
+                collision_base_keys={'정양산업_cym_rnd@abc.com'})
+        mock_resolve.assert_called_once_with('정양산업_cym_rnd@abc.com_157', 'rtsp://host/no-creds')
 
 
 class FetchDynamicConfigTests(DynamicConfigTestCase):
@@ -542,6 +616,46 @@ class FetchDynamicConfigTests(DynamicConfigTestCase):
             mock_api_cls.return_value.fetch_sync_data.return_value = response
             result, statuses = dc.fetch_dynamic_config(cfg)
         self.assertEqual(set(result.keys()), {'siteA_a', 'siteB_b'})
+
+    def test_duplicate_desc_within_company_does_not_shadow_either_cctv(self):
+        # Regression test for the 157/185 collision: two distinct cctvs under
+        # the same company sharing an identical desc must both land in
+        # result under disambiguated keys, instead of the second one
+        # silently overwriting the first via result[key] = entry.
+        cfg = self.make_cfg([{'access_token': 't', 'vision_node_id': 1}])
+        response = {
+            'sensors': [
+                make_sensor(sensor_id=1, device_id='d157', vision_node_id=1, cctv_id=157),
+                make_sensor(sensor_id=2, device_id='d185', vision_node_id=1, cctv_id=185),
+            ],
+            'cctvs': [
+                make_cctv(id=157, desc='cym_rnd@abc.com', private_url='rtsp://u:p@host/157'),
+                make_cctv(id=185, desc='cym_rnd@abc.com', private_url='rtsp://u:p@host/185'),
+            ],
+            'vision_nodes': [{'id': 1, 'name': '정양산업'}],
+        }
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.return_value = response
+            result, statuses = dc.fetch_dynamic_config(cfg)
+        self.assertEqual(set(result.keys()),
+                          {'정양산업_cym_rnd@abc.com_157', '정양산업_cym_rnd@abc.com_185'})
+        self.assertEqual(result['정양산업_cym_rnd@abc.com_157']['uri'], 'rtsp://u:p@host/157')
+        self.assertEqual(result['정양산업_cym_rnd@abc.com_185']['uri'], 'rtsp://u:p@host/185')
+        self.assertEqual(statuses, {})
+
+    def test_unique_desc_within_company_is_not_disambiguated(self):
+        # Sibling case: only cctvs that actually collide get the id suffix --
+        # a unique desc keeps the plain "company_desc" key unchanged.
+        cfg = self.make_cfg([{'access_token': 't', 'vision_node_id': 1}])
+        response = {
+            'sensors': [make_sensor(vision_node_id=1, cctv_id=152)],
+            'cctvs': [make_cctv(id=152, desc='lobby', private_url='rtsp://u:p@host/1')],
+            'vision_nodes': [{'id': 1, 'name': '정양산업'}],
+        }
+        with patch.object(dc, 'VisionNodeAPI') as mock_api_cls:
+            mock_api_cls.return_value.fetch_sync_data.return_value = response
+            result, statuses = dc.fetch_dynamic_config(cfg)
+        self.assertEqual(set(result.keys()), {'정양산업_lobby'})
 
 
 class GetLastRawResponsesTests(DynamicConfigTestCase):
