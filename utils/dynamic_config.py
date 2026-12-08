@@ -234,6 +234,7 @@ def build_cctv_entry(company_name, sensor, cctv, access_token, user_group_index)
         return key, None
 
     entry = {
+        'id': cctv['id'], # needed by save_and_upload_snapshot() to request a presigned snapshot upload URL
         'device_id': sensor['device_id'],
         'company_name': company_name, # needed for the spacenorm_camera_info metric
         'uri': uri,
@@ -439,10 +440,16 @@ def requires_thread_restart(old_entry, new_entry):
 
 
 def save_and_upload_snapshot(key, cam, cctv_entry):
-    """Upload the raw (no ROI overlay) current frame to
-    cctv_entry['snapshot_url'] whenever the API has flagged this camera's
+    """Upload the raw (no ROI overlay) current frame to a freshly-acquired
+    presigned upload URL whenever the API has flagged this camera's
     snapshot as needing a refresh (snapshot_update_required=True), every
     refresh cycle for as long as the flag reads True.
+
+    cctv_entry['snapshot_url'] plays no role in this upload -- it is solely
+    where other apps read back the already-uploaded snapshot from. The
+    presigned URL to PUT to is instead obtained per-upload via POST to
+    /cctvs/<cctv_entry['id']>/snapshot_upload_url, since a presigned URL is
+    single-use/short-lived and must not be cached across refresh cycles.
 
     This snapshot is for the spacenorm central admin to see the camera's
     bare framing and pick ROI coordinates herself -- an ROI overlay would
@@ -452,9 +459,19 @@ def save_and_upload_snapshot(key, cam, cctv_entry):
     if not cctv_entry.get('snapshot_update_required'):
         return
 
-    snapshot_url = cctv_entry.get('snapshot_url')
-    if not snapshot_url:
-        logger.warning(f"[{key}] snapshot_update_required is set but snapshot_url is not -- skipping snapshot upload")
+    cctv_id = cctv_entry['id']
+    upload_url_endpoint = f"{VisionNodeAPI.server_url_base}/cctvs/{cctv_id}/snapshot_upload_url"
+    headers = {
+        'Authorization': "Bearer " + cctv_entry['access_token'],
+        'Accept': 'application/json',
+    }
+
+    try:
+        r = requests.post(upload_url_endpoint, headers=headers, timeout=10)
+        r.raise_for_status()
+        presigned_url = r.json()['presigned_url']
+    except (requests.exceptions.RequestException, ValueError, KeyError) as e:
+        logger.warning(f"[{key}] failed to acquire snapshot presigned_url from {upload_url_endpoint}: {e}")
         return
 
     img = cam.read()
@@ -468,8 +485,8 @@ def save_and_upload_snapshot(key, cam, cctv_entry):
         return
 
     try:
-        r = requests.put(snapshot_url, data=encoded.tobytes(), timeout=10)
+        r = requests.put(presigned_url, data=encoded.tobytes(), timeout=10)
         r.raise_for_status()
-        logger.info(f"[{key}] snapshot uploaded to {snapshot_url}")
+        logger.info(f"[{key}] snapshot uploaded for cctv {cctv_id}")
     except requests.exceptions.RequestException as e:
-        logger.error(f"[{key}] failed to upload snapshot to {snapshot_url}: {e}")
+        logger.error(f"[{key}] failed to upload snapshot for cctv {cctv_id}: {e}")

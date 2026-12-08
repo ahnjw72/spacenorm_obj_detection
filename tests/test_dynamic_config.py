@@ -171,6 +171,7 @@ class BuildCctvEntryTests(DynamicConfigTestCase):
         key, entry = dc.build_cctv_entry('acme', sensor, cctv, 'tok123', 0)
 
         self.assertEqual(key, 'acme_lobby')
+        self.assertEqual(entry['id'], 100)
         self.assertEqual(entry['device_id'], 'd1')
         self.assertEqual(entry['company_name'], 'acme')
         self.assertEqual(entry['uri'], 'rtsp://u:p@host/1')
@@ -700,29 +701,94 @@ class RequiresThreadRestartTests(unittest.TestCase):
 
 
 class SaveAndUploadSnapshotTests(DynamicConfigTestCase):
+    def make_entry(self, **extra):
+        entry = {'snapshot_update_required': True, 'id': 156, 'access_token': 'tok123',
+                  'snapshot_url': 'https://api/snap/cam1'}
+        entry.update(extra)
+        return entry
+
+    def expected_upload_url_endpoint(self, cctv_id=156):
+        return f"{dc.VisionNodeAPI.server_url_base}/cctvs/{cctv_id}/snapshot_upload_url"
+
     def test_skips_entirely_when_flag_not_set(self):
         cam = MagicMock()
-        entry = {'snapshot_update_required': False, 'snapshot_url': 'https://api/snap/cam1'}
-        with patch.object(dc, 'cv2') as mock_cv2, patch.object(dc.requests, 'put') as mock_put:
+        entry = self.make_entry(snapshot_update_required=False)
+        with patch.object(dc, 'cv2') as mock_cv2, \
+             patch.object(dc.requests, 'post') as mock_post, \
+             patch.object(dc.requests, 'put') as mock_put:
+            dc.save_and_upload_snapshot('cam1', cam, entry)
+        mock_post.assert_not_called()
+        cam.read.assert_not_called()
+        mock_cv2.imencode.assert_not_called()
+        mock_put.assert_not_called()
+
+    def test_presigned_url_request_failure_skips_upload(self):
+        cam = MagicMock()
+        entry = self.make_entry()
+        with patch.object(dc, 'cv2') as mock_cv2, \
+             patch.object(dc.requests, 'post', side_effect=requests.exceptions.ConnectionError('boom')), \
+             patch.object(dc.requests, 'put') as mock_put:
             dc.save_and_upload_snapshot('cam1', cam, entry)
         cam.read.assert_not_called()
         mock_cv2.imencode.assert_not_called()
         mock_put.assert_not_called()
 
-    def test_missing_snapshot_url_skips_upload(self):
+    def test_presigned_url_missing_from_response_skips_upload(self):
         cam = MagicMock()
-        entry = {'snapshot_update_required': True, 'snapshot_url': None}
-        with patch.object(dc, 'cv2') as mock_cv2, patch.object(dc.requests, 'put') as mock_put:
+        entry = self.make_entry()
+        fake_post_response = MagicMock()
+        fake_post_response.json.return_value = {}
+        with patch.object(dc, 'cv2') as mock_cv2, \
+             patch.object(dc.requests, 'post', return_value=fake_post_response), \
+             patch.object(dc.requests, 'put') as mock_put:
             dc.save_and_upload_snapshot('cam1', cam, entry)
         cam.read.assert_not_called()
         mock_cv2.imencode.assert_not_called()
         mock_put.assert_not_called()
+
+    def test_presigned_url_requested_from_snapshot_upload_url_endpoint(self):
+        cam = MagicMock()
+        cam.read.return_value = 'frame'
+        entry = self.make_entry()
+        fake_post_response = MagicMock()
+        fake_post_response.json.return_value = {'presigned_url': 'https://s3/presigned'}
+        with patch.object(dc, 'cv2') as mock_cv2, \
+             patch.object(dc.requests, 'post', return_value=fake_post_response) as mock_post, \
+             patch.object(dc.requests, 'put') as mock_put:
+            mock_cv2.imencode.return_value = (True, MagicMock())
+            dc.save_and_upload_snapshot('cam1', cam, entry)
+        mock_post.assert_called_once()
+        self.assertEqual(mock_post.call_args.args[0], self.expected_upload_url_endpoint())
+        self.assertEqual(mock_post.call_args.kwargs['headers']['Authorization'], 'Bearer tok123')
+        fake_post_response.raise_for_status.assert_called_once()
+        mock_put.assert_called_once()
+        self.assertEqual(mock_put.call_args.args[0], 'https://s3/presigned')
+
+    def test_snapshot_url_field_plays_no_role(self):
+        # snapshot_url is absent entirely -- upload still proceeds via the
+        # presigned-url flow, which never reads it.
+        cam = MagicMock()
+        cam.read.return_value = 'frame'
+        entry = self.make_entry()
+        del entry['snapshot_url']
+        fake_post_response = MagicMock()
+        fake_post_response.json.return_value = {'presigned_url': 'https://s3/presigned'}
+        with patch.object(dc, 'cv2') as mock_cv2, \
+             patch.object(dc.requests, 'post', return_value=fake_post_response), \
+             patch.object(dc.requests, 'put') as mock_put:
+            mock_cv2.imencode.return_value = (True, MagicMock())
+            dc.save_and_upload_snapshot('cam1', cam, entry)
+        mock_put.assert_called_once()
 
     def test_skips_entirely_when_frame_read_fails(self):
         cam = MagicMock()
         cam.read.return_value = None
-        entry = {'snapshot_update_required': True, 'snapshot_url': 'https://api/snap/cam1'}
-        with patch.object(dc, 'cv2') as mock_cv2, patch.object(dc.requests, 'put') as mock_put:
+        entry = self.make_entry()
+        fake_post_response = MagicMock()
+        fake_post_response.json.return_value = {'presigned_url': 'https://s3/presigned'}
+        with patch.object(dc, 'cv2') as mock_cv2, \
+             patch.object(dc.requests, 'post', return_value=fake_post_response), \
+             patch.object(dc.requests, 'put') as mock_put:
             dc.save_and_upload_snapshot('cam1', cam, entry)
         mock_cv2.imencode.assert_not_called()
         mock_put.assert_not_called()
@@ -730,8 +796,12 @@ class SaveAndUploadSnapshotTests(DynamicConfigTestCase):
     def test_skips_upload_when_jpeg_encode_fails(self):
         cam = MagicMock()
         cam.read.return_value = 'frame'
-        entry = {'snapshot_update_required': True, 'snapshot_url': 'https://api/snap/cam1'}
-        with patch.object(dc, 'cv2') as mock_cv2, patch.object(dc.requests, 'put') as mock_put:
+        entry = self.make_entry()
+        fake_post_response = MagicMock()
+        fake_post_response.json.return_value = {'presigned_url': 'https://s3/presigned'}
+        with patch.object(dc, 'cv2') as mock_cv2, \
+             patch.object(dc.requests, 'post', return_value=fake_post_response), \
+             patch.object(dc.requests, 'put') as mock_put:
             mock_cv2.imencode.return_value = (False, None)
             dc.save_and_upload_snapshot('cam1', cam, entry)
         mock_put.assert_not_called()
@@ -739,37 +809,50 @@ class SaveAndUploadSnapshotTests(DynamicConfigTestCase):
     def test_uploads_raw_frame_when_due(self):
         cam = MagicMock()
         cam.read.return_value = 'frame'
-        entry = {'snapshot_update_required': True, 'snapshot_url': 'https://api/snap/cam1'}
-        fake_response = MagicMock()
+        entry = self.make_entry()
+        fake_post_response = MagicMock()
+        fake_post_response.json.return_value = {'presigned_url': 'https://s3/presigned'}
+        fake_put_response = MagicMock()
         encoded = MagicMock()
         encoded.tobytes.return_value = b'jpeg-bytes'
         with patch.object(dc, 'cv2') as mock_cv2, \
-             patch.object(dc.requests, 'put', return_value=fake_response) as mock_put:
+             patch.object(dc.requests, 'post', return_value=fake_post_response), \
+             patch.object(dc.requests, 'put', return_value=fake_put_response) as mock_put:
             mock_cv2.imencode.return_value = (True, encoded)
             dc.save_and_upload_snapshot('cam1', cam, entry)
         mock_cv2.imencode.assert_called_once_with('.jpg', 'frame')
         mock_put.assert_called_once()
-        self.assertEqual(mock_put.call_args.args[0], 'https://api/snap/cam1')
+        self.assertEqual(mock_put.call_args.args[0], 'https://s3/presigned')
         self.assertEqual(mock_put.call_args.kwargs['data'], b'jpeg-bytes')
-        fake_response.raise_for_status.assert_called_once()
+        fake_put_response.raise_for_status.assert_called_once()
 
     def test_uploads_every_cycle_while_flag_stays_true(self):
         # No edge-triggering: calling twice in a row with the flag still
-        # True uploads twice, unlike the old once-per-stretch behavior.
+        # True uploads twice, unlike the old once-per-stretch behavior. Each
+        # cycle also re-acquires its own presigned URL, since a presigned
+        # URL is single-use/short-lived and must not be cached.
         cam = MagicMock()
         cam.read.return_value = 'frame'
-        entry = {'snapshot_update_required': True, 'snapshot_url': 'https://api/snap/cam1'}
-        with patch.object(dc, 'cv2') as mock_cv2, patch.object(dc.requests, 'put') as mock_put:
+        entry = self.make_entry()
+        fake_post_response = MagicMock()
+        fake_post_response.json.return_value = {'presigned_url': 'https://s3/presigned'}
+        with patch.object(dc, 'cv2') as mock_cv2, \
+             patch.object(dc.requests, 'post', return_value=fake_post_response) as mock_post, \
+             patch.object(dc.requests, 'put') as mock_put:
             mock_cv2.imencode.return_value = (True, MagicMock())
             dc.save_and_upload_snapshot('cam1', cam, entry)
             dc.save_and_upload_snapshot('cam1', cam, entry)
+        self.assertEqual(mock_post.call_count, 2)
         self.assertEqual(mock_put.call_count, 2)
 
     def test_upload_failure_does_not_raise(self):
         cam = MagicMock()
         cam.read.return_value = 'frame'
-        entry = {'snapshot_update_required': True, 'snapshot_url': 'https://api/snap/cam1'}
+        entry = self.make_entry()
+        fake_post_response = MagicMock()
+        fake_post_response.json.return_value = {'presigned_url': 'https://s3/presigned'}
         with patch.object(dc, 'cv2') as mock_cv2, \
+             patch.object(dc.requests, 'post', return_value=fake_post_response), \
              patch.object(dc.requests, 'put', side_effect=requests.exceptions.ConnectionError('boom')):
             mock_cv2.imencode.return_value = (True, MagicMock())
             dc.save_and_upload_snapshot('cam1', cam, entry)  # must not raise
