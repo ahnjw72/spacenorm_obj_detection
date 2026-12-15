@@ -516,9 +516,22 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
                     safe_key = key.replace('/', '_')
 
                     def _upload_snapshot(field, image_tag, img_to_write):
+                        # 'camera_snapshots'/'camera_snapshot_originals' is a list because
+                        # Gateway::report() can in principle send multiple 'vs' items in one
+                        # call, each getting its own presigned_url/action_request_id. Today
+                        # report() always sends a single 'vs' item, so the list always has
+                        # exactly one entry; we only have one image (img_to_write) to upload
+                        # per field, so if the server ever returns more than one entry here,
+                        # only the first is processed and the rest are dropped with a warning
+                        # rather than silently guessed at.
                         entries = result0.get(field) or []
                         if not entries:
                             return
+                        if len(entries) > 1:
+                            logger.warning(
+                                f"[{key}] {field} has {len(entries)} entries but only a single "
+                                f"{image_tag} image is available -- uploading to the first entry "
+                                f"only, ignoring the rest")
                         image_filename = f'./{PKG_NAME}/AR_images/{image_tag}_{safe_key}_{tic}.jpg'
                         cv2.imwrite(image_filename, img_to_write)
                         logger.info(f"[{key}] --> AR comment with {image_tag} image: {image_filename}")
