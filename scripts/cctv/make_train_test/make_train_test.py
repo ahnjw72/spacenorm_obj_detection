@@ -10,8 +10,8 @@ BASE_DIR = "/home/ahnjw/Work/spacenorm_obj_detection/data/cctv_train_data"
 #SET_LIST = ["set01", "set02", "set03", "set04", "set05", "set06", "set07", "set08", "set09", "set10", "set11", "set12", "set13", "set14", "set15", "set16", "set17", "set18"] # train & test data will be created using these sets.
 SET_LIST = []
 
-SET_START_NUM = 1
-SET_END_NUM = 152
+SET_START_NUM = 149
+SET_END_NUM = 154
 
 def is_test(set_name, image_name):
     """Deterministic per-image train/test assignment.
@@ -37,7 +37,7 @@ def image_ext(set_name, image_name):
         return ".png"
     return ".jpg"
 
-assert(SET_START_NUM<=99) # just for simplicity..
+assert(SET_START_NUM<=SET_END_NUM)
 if SET_END_NUM <= 99:
     for i in range(SET_START_NUM,SET_END_NUM+1):
         set_name = "set{:02d}".format(i)
@@ -46,7 +46,7 @@ if SET_END_NUM <= 99:
     train_txt_file = "train_{:02d}_to_{:02d}.txt".format(SET_START_NUM, SET_END_NUM)
     test_txt_file = "test_{:02d}_to_{:02d}.txt".format(SET_START_NUM, SET_END_NUM)
 
-else:
+elif SET_START_NUM <= 99:
     for i in range(SET_START_NUM,100):
         set_name = "set{:02d}".format(i)
         print(set_name)
@@ -54,9 +54,20 @@ else:
     for i in range(100,SET_END_NUM+1):
         set_name = "set{:04d}".format(i)
         print(set_name)
-        SET_LIST.append(set_name)    
+        SET_LIST.append(set_name)
     train_txt_file = "train_{:02d}_to_{:04d}.txt".format(SET_START_NUM, SET_END_NUM)
     test_txt_file = "test_{:02d}_to_{:04d}.txt".format(SET_START_NUM, SET_END_NUM)
+
+else:
+    # SET_START_NUM > 99: sets under BASE_DIR are zero-padded to 4 digits
+    # starting at set0100 (not "set100"), so both ends of the range format
+    # the same way here.
+    for i in range(SET_START_NUM,SET_END_NUM+1):
+        set_name = "set{:04d}".format(i)
+        print(set_name)
+        SET_LIST.append(set_name)
+    train_txt_file = "train_{:04d}_to_{:04d}.txt".format(SET_START_NUM, SET_END_NUM)
+    test_txt_file = "test_{:04d}_to_{:04d}.txt".format(SET_START_NUM, SET_END_NUM)
 
 with open(train_txt_file, "w") as train_file, open(test_txt_file, "w") as test_file:
     for set in SET_LIST:
