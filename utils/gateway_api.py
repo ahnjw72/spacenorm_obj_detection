@@ -187,7 +187,7 @@ class Gateway:
         else:        
             logger.debug(f"[{key}] public_url : {public_url}")
 
-    def AR_comment_with_files(self, presigned_url, public_url, action_request_id, image_file, image_filename, msg, key):
+    def AR_comment_with_files(self, presigned_url, public_url, action_request_id, action_request_comment_id, image_file, image_filename, msg, key):
         logger.debug(f"[{key}] Presigned URL for {image_filename}: {presigned_url}")
 
         # Upload an image file using PUT method
@@ -203,7 +203,10 @@ class Gateway:
             logger.debug(f"[{key}] PUT in AR_comment_with_files() : {image_filename}")
 
         # Register public_url for the uploaded image using POST method
-        payload = {'message':msg, 'url':public_url, 'mime_type':'image/jpeg', 'id':action_request_id}
+        if action_request_comment_id is None:
+            payload = {'url':public_url, 'mime_type':'image/jpeg', 'id':action_request_id, 'message':msg}
+        else:
+            payload = {'url':public_url, 'mime_type':'image/jpeg', 'id':action_request_id, 'action_request_comment_id':action_request_comment_id}
         comment_url = self.action_requests_url + f'/{action_request_id}/comment_with_files'        
         try:
             response = requests.post(comment_url, data=json.dumps(payload), headers=self.__header, timeout=self.requests_timeout)

@@ -540,7 +540,8 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
                         # To deal with Korean charaters in image_filename: (ref: https://chat.openai.com/share/6bb6b9c4-163e-40ca-a7a6-549a37ae5e63)
                         with open(image_filename, 'rb') as f:
                             cam.spacenorm_api.AR_comment_with_files(
-                                entry['presigned_url'], entry['public_url'], entry['action_request_id'],
+                                entry['presigned_url'], entry['public_url'],
+                                entry['action_request_id'], entry.get('action_request_comment_id'),
                                 f, urllib.parse.quote(image_filename), msg, key)
                         os.remove(image_filename)
                         logger.debug(f"[{key}] --> Removed {image_filename}")
