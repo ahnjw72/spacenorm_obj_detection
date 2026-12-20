@@ -33,16 +33,16 @@ scrape_configs:
   # Each spacenorm_anomaly_detect_<company> service is one replica pinned per
   # company node, so the plain service-name VIP routes to the single real task --
   # no tasks.<service> indirection needed (same reasoning as the obj_detection job).
-  # Port 9002 is the single source of truth (prom_port in the anomaly service's
+  # Port 9004 is the single source of truth (prom_port in the anomaly service's
   # spacenorm_cfg/behavior/default.json; Q4). Reachability (Q5-A) depends on the
   # prometheus service joining the external spacenorm_anomaly_detect_default overlay
   # -- wired in stack_monitoring.yml at M3, not here.
   - job_name: 'spacenorm_anomaly_detect'
     static_configs:
       - targets:
-          - 'spacenorm_anomaly_detect_cym:9002'
-          - 'spacenorm_anomaly_detect_yujin:9002'
-          - 'spacenorm_anomaly_detect_gtec:9002'
+          - 'spacenorm_anomaly_detect_cym:9004'
+          - 'spacenorm_anomaly_detect_yujin:9004'
+          - 'spacenorm_anomaly_detect_gtec:9004'
         labels:
           group: 'spacenorm_anomaly_detect'
 
