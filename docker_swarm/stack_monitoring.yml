@@ -6,16 +6,23 @@ version: "3.8"
 # (persistence, placement, auth).
 #
 # One-time setup before first deploy:
-#   1. Create the external overlay network reference target -- no action
-#      needed, spacenorm_obj_detection_default already exists (created by
-#      the spacenorm_obj_detection stack).
+#   1. Create the external overlay network reference targets -- no action
+#      needed, spacenorm_obj_detection_default and
+#      spacenorm_anomaly_detect_default already exist (created by the
+#      spacenorm_obj_detection and spacenorm_anomaly_detect stacks).
 #   2. Create the Grafana admin password secret:
 #        printf '%s' '<a real password>' | docker secret create grafana_admin_password -
-#   3. Ensure the bind-mount source directories exist on the manager node
+#   3. Create the three per-company InfluxDB token secrets (Grafana reads
+#      these at /run/secrets/influxdb_token_<company> via the datasource
+#      $__file{} interpolation in influxdb.yml):
+#        printf '%s' '<cym influxdb token>'   | docker secret create influxdb_token_cym -
+#        printf '%s' '<yujin influxdb token>' | docker secret create influxdb_token_yujin -
+#        printf '%s' '<gtec influxdb token>'  | docker secret create influxdb_token_gtec -
+#   4. Ensure the bind-mount source directories exist on the manager node
 #      (ahnjw-GTEC-Ubuntu) -- Swarm does not reliably auto-create missing
 #      bind sources (same lesson as /var/lib/spacenorm_obj_detection):
 #        sudo mkdir -p /var/lib/spacenorm_monitoring/prometheus /var/lib/spacenorm_monitoring/grafana
-#   4. docker stack deploy --with-registry-auth -c docker_swarm/stack_monitoring.yml spacenorm_monitoring
+#   5. docker stack deploy --with-registry-auth -c docker_swarm/stack_monitoring.yml spacenorm_monitoring
 #
 # Access model: the `gateway` service (nginx) is the ONLY published port in
 # this stack. It reverse-proxies "/" to Grafana and "/snapshot/<site>/*" to
@@ -53,6 +60,7 @@ services:
     networks:
       - monitoring
       - spacenorm_obj_detection_default
+      - spacenorm_anomaly_detect_default
 
     deploy:
       mode: replicated
@@ -74,6 +82,9 @@ services:
 
     secrets:
       - grafana_admin_password
+      - influxdb_token_cym
+      - influxdb_token_yujin
+      - influxdb_token_gtec
 
     configs:
       - source: grafana_datasource_cfg
@@ -90,6 +101,15 @@ services:
         mode: 0444
       - source: grafana_dashboard_cctv_config
         target: /etc/grafana/provisioning/dashboards/json/cctv_configuration.json
+        mode: 0444
+      - source: grafana_datasource_influxdb
+        target: /etc/grafana/provisioning/datasources/influxdb.yml
+        mode: 0444
+      - source: grafana_dashboard_anomaly_fleet
+        target: /etc/grafana/provisioning/dashboards/json/anomaly_fleet_overview.json
+        mode: 0444
+      - source: grafana_dashboard_anomaly_workspace
+        target: /etc/grafana/provisioning/dashboards/json/anomaly_per_workspace.json
         mode: 0444
 
     volumes:
@@ -221,6 +241,9 @@ networks:
   spacenorm_obj_detection_default:
     external: true
 
+  spacenorm_anomaly_detect_default:
+    external: true
+
 configs:
   # Content-hash-named external configs, matching the convention used
   # elsewhere in this project (deploy_obj_detection.sh's default_cfg_<hash>
@@ -266,6 +289,27 @@ configs:
     external: true
     name: gateway_nginx_cfg_4818772a21a2
 
+  grafana_datasource_influxdb:
+    external: true
+    name: grafana_datasource_influxdb_000000000000
+
+  grafana_dashboard_anomaly_fleet:
+    external: true
+    name: grafana_dashboard_anomaly_fleet_000000000000
+
+  grafana_dashboard_anomaly_workspace:
+    external: true
+    name: grafana_dashboard_anomaly_workspace_000000000000
+
 secrets:
   grafana_admin_password:
+    external: true
+
+  influxdb_token_cym:
+    external: true
+
+  influxdb_token_yujin:
+    external: true
+
+  influxdb_token_gtec:
     external: true

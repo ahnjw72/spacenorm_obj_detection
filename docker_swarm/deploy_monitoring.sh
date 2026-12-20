@@ -9,12 +9,17 @@
 # every config file below needs a fresh content-hash-named object whenever
 # its content changes, with stack_monitoring.yml's `name:` field updated to
 # match. This is the same procedure documented by hand in that file's own
-# header comment -- this script just does it for all six configs at once.
+# header comment -- this script just does it for all ten configs at once.
 #
 # One-time setup, NOT handled by this script (run once per manager node):
 #   1. Create the Grafana admin password secret:
 #        printf '%s' '<a real password>' | docker secret create grafana_admin_password -
-#   2. Ensure the bind-mount source directories exist on the manager node:
+#   2. Create the three per-company InfluxDB token secrets (Grafana reads these
+#      at /run/secrets/influxdb_token_<company> via the datasource $__file{}):
+#        printf '%s' '<cym influxdb token>'   | docker secret create influxdb_token_cym -
+#        printf '%s' '<yujin influxdb token>' | docker secret create influxdb_token_yujin -
+#        printf '%s' '<gtec influxdb token>'  | docker secret create influxdb_token_gtec -
+#   3. Ensure the bind-mount source directories exist on the manager node:
 #        sudo mkdir -p /var/lib/spacenorm_monitoring/prometheus /var/lib/spacenorm_monitoring/grafana
 #        sudo chown -R 65534:65534 /var/lib/spacenorm_monitoring/prometheus
 #        sudo chown -R 472:472 /var/lib/spacenorm_monitoring/grafana
@@ -44,6 +49,9 @@ declare -A CONFIG_FILES=(
   [grafana_dashboard_fleet]="monitoring/grafana/provisioning/dashboards/json/fleet_overview.json"
   [grafana_dashboard_per_camera]="monitoring/grafana/provisioning/dashboards/json/per_camera.json"
   [grafana_dashboard_cctv_config]="monitoring/grafana/provisioning/dashboards/json/cctv_configuration.json"
+  [grafana_datasource_influxdb]="monitoring/grafana/provisioning/datasources/influxdb.yml"
+  [grafana_dashboard_anomaly_fleet]="monitoring/grafana/provisioning/dashboards/json/anomaly_fleet_overview.json"
+  [grafana_dashboard_anomaly_workspace]="monitoring/grafana/provisioning/dashboards/json/anomaly_per_workspace.json"
   [gateway_nginx_cfg]="monitoring/nginx/nginx.conf"
 )
 
