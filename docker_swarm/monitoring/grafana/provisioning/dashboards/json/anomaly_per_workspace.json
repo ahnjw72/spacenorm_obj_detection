@@ -1,0 +1,223 @@
+{
+  "uid": "spacenorm-anomaly-per-workspace",
+  "title": "spacenorm_anomaly_detect / Per-Workspace",
+  "tags": ["spacenorm_anomaly_detect"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "company",
+        "type": "query",
+        "label": "Company",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": "label_values(spacenorm_anomaly_last_message_timestamp_seconds, company)",
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "sort": 1
+      },
+      {
+        "name": "workplace",
+        "type": "query",
+        "label": "Workplace",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": "label_values(spacenorm_anomaly_last_message_timestamp_seconds{company=\"$company\"}, workplace)",
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "sort": 1
+      },
+      {
+        "name": "influx_ds",
+        "type": "datasource",
+        "label": "InfluxDB datasource (match company)",
+        "query": "influxdb",
+        "refresh": 1,
+        "includeAll": false,
+        "multi": false,
+        "current": { "text": "influxdb-cym", "value": "influxdb-cym" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Anomaly alerts -- num_anomalies (should_alarm-gated)",
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "spacenorm_anomaly_num_anomalies{company=\"$company\", workplace=\"$workplace\"}",
+          "legendFormat": "num_anomalies"
+        },
+        {
+          "refId": "B",
+          "expr": "increase(spacenorm_anomaly_alarm_total{company=\"$company\", workplace=\"$workplace\"}[5m])",
+          "legendFormat": "alarms raised (5m)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byFrameRefID", "options": "B" },
+            "properties": [
+              { "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }
+            ]
+          }
+        ]
+      },
+      "description": "Per-workplace anomaly state (REQ-016a). num_anomalies is the current aggregated anomaly count; 'alarms raised (5m)' is the should_alarm-gated alarm counter's rate (increase of spacenorm_anomaly_alarm_total, which increments only when should_alarm is true -- design.md §3). A non-zero alarms-raised series is the dashboard-visible 'should_alarm fired' signal."
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Per-sensor raw values (InfluxDB, flat 0 when no data)",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 7 },
+      "datasource": { "type": "influxdb", "uid": "${influx_ds}" },
+      "targets": [
+        {
+          "refId": "A",
+          "query": "from(bucket: \"spacenorm\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r[\"_field\"] == \"v\")\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"device_id\", \"sensor_type\"])\n  |> group(columns: [\"device_id\", \"sensor_type\"])\n  |> fill(column: \"_value\", value: 0.0)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "description": "Raw per-sensor timeseries read directly from this company's InfluxDB (REQ-016b), via the $influx_ds datasource variable -- select the influxdb-<company> datasource matching the chosen company. Default 6h window (configurable via dashboard time range). fill(column: \"_value\", value: 0.0) plus noValue:0 renders a flat line at 0 rather than an empty panel when a sensor has no data in the window (REQ-017 / AC-014). Grouped by device_id + sensor_type so each sensor is its own series. Query language is Flux (matches the anomaly service's own from(bucket:\"spacenorm\") queries)."
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Per-sensor retraining status",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 15 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "spacenorm_anomaly_retrain_success{company=\"$company\", workplace=\"$workplace\"}",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "B",
+          "expr": "spacenorm_anomaly_retrain_last_timestamp_seconds{company=\"$company\", workplace=\"$workplace\"} * 1000",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "C",
+          "expr": "spacenorm_anomaly_max_mae{company=\"$company\", workplace=\"$workplace\"}",
+          "format": "table",
+          "instant": true
+        }
+      ],
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": { "byField": "device", "mode": "outer" }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true, "Time 1": true, "Time 2": true, "Time 3": true,
+              "company": true, "company 1": true, "company 2": true, "company 3": true,
+              "workplace": true, "workplace 1": true, "workplace 2": true, "workplace 3": true,
+              "sensor 2": true, "sensor 3": true
+            },
+            "renameByName": {
+              "sensor": "sensor",
+              "sensor 1": "sensor",
+              "Value #A": "retrain_success",
+              "Value #B": "last_training_time",
+              "Value #C": "max_mae"
+            },
+            "indexByName": {
+              "device": 0, "sensor": 1, "sensor 1": 1,
+              "retrain_success": 2, "last_training_time": 3, "max_mae": 4
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": { "fields": {}, "sort": [{ "field": "device" }] }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "retrain_success" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  { "type": "value", "options": { "0": { "text": "FAIL", "color": "red" }, "1": { "text": "OK", "color": "green" } } }
+                ]
+              },
+              { "id": "custom.cellOptions", "value": { "type": "color-background", "mode": "basic" } }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "last_training_time" },
+            "properties": [ { "id": "unit", "value": "dateTimeAsIso" } ]
+          }
+        ]
+      },
+      "description": "Per-sensor retraining health (REQ-016c). retrain_success is 1 (OK) on the success path and 0 (FAIL) on a failure-return path -- design.md Q2 instruments both so a silently-failing retrain loop is visible instead of showing a stale last-success forever. last_training_time = retrain_last_timestamp_seconds rendered as an ISO datetime (multiplied by 1000 for Grafana's ms epoch). max_mae is the threshold basis computed at update time. Joined per device so each sensor row shows all three."
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Per-sensor reconstruction error vs threshold",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 23 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "spacenorm_anomaly_reconstruction_error_moving_avg{company=\"$company\", workplace=\"$workplace\"}",
+          "legendFormat": "{{device}}/{{sensor}} recon-error (10-avg)"
+        },
+        {
+          "refId": "B",
+          "expr": "spacenorm_anomaly_threshold{company=\"$company\", workplace=\"$workplace\"}",
+          "legendFormat": "{{device}}/{{sensor}} threshold"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byFrameRefID", "options": "B" },
+            "properties": [
+              { "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [10, 10] } }
+            ]
+          }
+        ]
+      },
+      "description": "Per-sensor reconstruction error vs threshold (REQ-016d). The solid series is reconstruction_error_moving_avg (mean of the last ten in-app computations -- design.md Q3 pins the semantics to ten computations, independent of scrape cadence); the dashed series is the threshold gauge (= max_mae * weight), the horizontal line the error must stay below. A moving-average crossing above its threshold line is the dashboard-visible anomaly condition. Before ten errors accumulate the moving-average series reflects the partial window (acceptance.md Edge Cases)."
+    }
+  ]
+}

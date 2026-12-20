@@ -1,0 +1,69 @@
+# Grafana InfluxDB datasource provisioning -- checked into git per the
+# dashboards-as-code decision in docs/prometheus_grafana_monitoring_plan.md §5.
+#
+# SPEC-MONITOR-001 M2 (REQ-013 / REQ-014 / Q6): three InfluxDB datasources, one
+# per company (cym / yujin / gtec). Each company has a DIFFERENT InfluxDB host AND
+# a different org, so a single shared datasource cannot address all three (Q6) --
+# the bucket is uniformly "spacenorm" but url+org+token are per-company. The
+# Per-Workspace dashboard selects the datasource by the company template variable.
+#
+# Query language: Flux (matches the anomaly service's own from(bucket:...) queries
+# against /api/v2/query). url is the InfluxDB base (host:port) WITHOUT the
+# /api/v2/query?org=... suffix the service appends -- Grafana builds the API path
+# and passes org/bucket itself from the fields below.
+#
+# SECRET HANDLING (REQ-014, design.md §4): the per-company InfluxDB token is NEVER
+# a literal here. It is read at Grafana start from a Docker Swarm file-secret mounted
+# at /run/secrets/influxdb_token_<company>, via Grafana's native $__file{} file
+# interpolation. The Swarm secret declaration + mount is an M3 step
+# (stack_monitoring.yml); this file only references the mount path the $__file{}
+# interpolation expects -- the mount path here and the mount path in the Swarm stack
+# MUST stay in lockstep (a mismatch yields an empty token at Grafana start, not a
+# loud error).
+
+apiVersion: 1
+
+datasources:
+  # 정양산업 (cym) -- InfluxDB host 10.241.87.117:8086, org "chungyang".
+  - name: influxdb-cym
+    uid: influxdb-cym
+    type: influxdb
+    access: proxy
+    url: http://10.241.87.117:8086
+    jsonData:
+      version: Flux
+      organization: chungyang
+      defaultBucket: spacenorm
+    secureJsonData:
+      token: "$__file{/run/secrets/influxdb_token_cym}"
+    editable: false
+
+  # 유진판지 (yujin) -- InfluxDB host 10.241.147.61:8086, org "spacenorm".
+  - name: influxdb-yujin
+    uid: influxdb-yujin
+    type: influxdb
+    access: proxy
+    url: http://10.241.147.61:8086
+    jsonData:
+      version: Flux
+      organization: spacenorm
+      defaultBucket: spacenorm
+    secureJsonData:
+      token: "$__file{/run/secrets/influxdb_token_yujin}"
+    editable: false
+
+  # 이천연구소 (gtec) -- InfluxDB host influx.spacenorm.com (https), org ID
+  # 614dfd73d8d1ebb7 (gtec's service URL uses orgID=, not an org name; the Flux
+  # organization field accepts the org ID string here).
+  - name: influxdb-gtec
+    uid: influxdb-gtec
+    type: influxdb
+    access: proxy
+    url: https://influx.spacenorm.com
+    jsonData:
+      version: Flux
+      organization: 614dfd73d8d1ebb7
+      defaultBucket: spacenorm
+    secureJsonData:
+      token: "$__file{/run/secrets/influxdb_token_gtec}"
+    editable: false
