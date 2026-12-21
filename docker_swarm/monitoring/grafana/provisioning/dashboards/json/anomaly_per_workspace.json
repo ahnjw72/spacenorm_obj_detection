@@ -54,6 +54,20 @@
         "multi": false,
         "sort": 1,
         "hide": 2
+      },
+      {
+        "name": "sensor",
+        "type": "query",
+        "label": "Sensor",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": "label_values(spacenorm_anomaly_last_message_timestamp_seconds{company=\"${company:text}\", workplace=\"$workplace\"}, sensor)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": false,
+        "sort": 1
       }
     ]
   },
@@ -308,12 +322,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "spacenorm_anomaly_reconstruction_error_moving_avg{company=\"${company:text}\", workplace=\"$workplace\"}",
+          "expr": "spacenorm_anomaly_reconstruction_error_moving_avg{company=\"${company:text}\", workplace=\"$workplace\", sensor=~\"$sensor\"}",
           "legendFormat": "{{device}}/{{sensor}}"
         },
         {
           "refId": "B",
-          "expr": "spacenorm_anomaly_threshold{company=\"${company:text}\", workplace=\"$workplace\"}",
+          "expr": "spacenorm_anomaly_threshold{company=\"${company:text}\", workplace=\"$workplace\", sensor=~\"$sensor\"}",
           "legendFormat": "{{device}}/{{sensor}}"
         }
       ],
@@ -348,7 +362,7 @@
           }
         ]
       },
-      "description": "Per-sensor reconstruction error vs threshold (REQ-016d). The solid series is reconstruction_error_moving_avg (mean of the last ten in-app computations -- design.md Q3 pins the semantics to ten computations, independent of scrape cadence); the dashed series is the threshold gauge (= max_mae * weight), the horizontal line the error must stay below. Both series share one legend name per sensor (distinguished only by the dashed line style) so clicking one sensor in the legend toggles its error AND threshold line together, instead of needing two separate selections. A moving-average crossing above its threshold line is the dashboard-visible anomaly condition. Before ten errors accumulate the moving-average series reflects the partial window (acceptance.md Edge Cases)."
+      "description": "Per-sensor reconstruction error vs threshold (REQ-016d). The solid series is reconstruction_error_moving_avg (mean of the last ten in-app computations -- design.md Q3 pins the semantics to ten computations, independent of scrape cadence); the dashed series is the threshold gauge (= max_mae * weight), the horizontal line the error must stay below. Both series share one legend name per sensor (distinguished only by the dashed line style) so clicking one sensor in the legend toggles its error AND threshold line together, instead of needing two separate selections. A moving-average crossing above its threshold line is the dashboard-visible anomaly condition. Before ten errors accumulate the moving-average series reflects the partial window (acceptance.md Edge Cases). A Sensor dropdown (with an All option) now scopes this panel directly -- selecting one sensor shows only its pair; All overlays every sensor, same as before."
     }
   ]
 }
