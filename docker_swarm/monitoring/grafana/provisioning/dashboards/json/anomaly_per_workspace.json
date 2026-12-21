@@ -66,7 +66,7 @@
         "query": "label_values(spacenorm_anomaly_last_message_timestamp_seconds{company=\"${company:text}\", workplace=\"$workplace\"}, sensor)",
         "refresh": 2,
         "includeAll": true,
-        "multi": false,
+        "multi": true,
         "sort": 1
       }
     ]
