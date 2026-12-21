@@ -160,11 +160,12 @@
             "spanNulls": false,
             "insertNulls": false
           },
-          "noValue": "0"
+          "noValue": "0",
+          "displayName": "${__field.labels.device_id}/${__field.labels.sensor_type}"
         },
         "overrides": []
       },
-      "description": "Raw per-sensor timeseries read directly from this company's InfluxDB (REQ-016b), via a datasource derived from $company (influxdb-$company) -- no separate datasource picker needed. Default 6h window (configurable via dashboard time range). fill(column: \"_value\", value: 0.0) plus noValue:0 renders a flat line at 0 rather than an empty panel when a sensor has no data in the window (REQ-017 / AC-014). Filtered to this workplace's real unique device_id (derived via the hidden $device variable -- not the config-tree device-model key, which is identical across every workplace at a company) and to the selected $sensor (shared Sensor dropdown with the reconstruction-error panel; All overlays every sensor, same as before). Grouped by sensor_type so each sensor is its own series. Query language is Flux (matches the anomaly service's own from(bucket:\"spacenorm\") queries)."
+      "description": "Raw per-sensor timeseries read directly from this company's InfluxDB (REQ-016b), via a datasource derived from $company (influxdb-$company) -- no separate datasource picker needed. Default 6h window (configurable via dashboard time range). fill(column: \"_value\", value: 0.0) plus noValue:0 renders a flat line at 0 rather than an empty panel when a sensor has no data in the window (REQ-017 / AC-014). Filtered to this workplace's real unique device_id (derived via the hidden $device variable -- not the config-tree device-model key, which is identical across every workplace at a company) and to the selected $sensor (shared Sensor dropdown with the reconstruction-error panel; All overlays every sensor, same as before). Grouped by sensor_type so each sensor is its own series. Query language is Flux (matches the anomaly service's own from(bucket:\"spacenorm\") queries). Legend format matches the reconstruction-error panel's style (e.g. '30c922e696d4/PM_10'), via displayName referencing the device_id/sensor_type group-by columns as field labels."
     },
     {
       "id": 3,
