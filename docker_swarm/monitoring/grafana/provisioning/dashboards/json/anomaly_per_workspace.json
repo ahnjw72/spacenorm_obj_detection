@@ -1,45 +1,44 @@
 {
   "uid": "spacenorm-anomaly-per-workspace",
   "title": "spacenorm_anomaly_detect / Per-Workspace",
-  "tags": ["spacenorm_anomaly_detect"],
+  "tags": [
+    "spacenorm_anomaly_detect"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
   "refresh": "",
-  "time": { "from": "now-6h", "to": "now" },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
   "templating": {
     "list": [
       {
         "name": "company",
-        "type": "query",
+        "type": "custom",
         "label": "Company",
-        "datasource": { "type": "prometheus", "uid": "prometheus" },
-        "query": "label_values(spacenorm_anomaly_last_message_timestamp_seconds, company)",
-        "refresh": 2,
+        "query": "유진판지 : yujin, 정양산업 : cym, 이천연구소 : gtec",
         "includeAll": false,
         "multi": false,
-        "sort": 1
+        "current": {
+          "text": "유진판지",
+          "value": "yujin"
+        }
       },
       {
         "name": "workplace",
         "type": "query",
         "label": "Workplace",
-        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
         "query": "label_values(spacenorm_anomaly_last_message_timestamp_seconds{company=\"$company\"}, workplace)",
         "refresh": 2,
         "includeAll": false,
         "multi": false,
         "sort": 1
-      },
-      {
-        "name": "influx_ds",
-        "type": "datasource",
-        "label": "InfluxDB datasource (match company)",
-        "query": "influxdb",
-        "refresh": 1,
-        "includeAll": false,
-        "multi": false,
-        "current": { "text": "influxdb-cym", "value": "influxdb-cym" }
       }
     ]
   },
@@ -48,17 +47,25 @@
       "id": 1,
       "type": "timeseries",
       "title": "Anomaly alerts -- num_anomalies (should_alarm-gated)",
-      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 0 },
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
       "targets": [
         {
           "refId": "A",
-          "expr": "spacenorm_anomaly_num_anomalies{company=\"$company\", workplace=\"$workplace\"}",
+          "expr": "spacenorm_anomaly_num_anomalies{company=\"${company:text}\", workplace=\"$workplace\"}",
           "legendFormat": "num_anomalies"
         },
         {
           "refId": "B",
-          "expr": "increase(spacenorm_anomaly_alarm_total{company=\"$company\", workplace=\"$workplace\"}[5m])",
+          "expr": "increase(spacenorm_anomaly_alarm_total{company=\"${company:text}\", workplace=\"$workplace\"}[5m])",
           "legendFormat": "alarms raised (5m)"
         }
       ],
@@ -67,16 +74,31 @@
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "green", "value": null },
-              { "color": "red", "value": 1 }
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
             ]
           }
         },
         "overrides": [
           {
-            "matcher": { "id": "byFrameRefID", "options": "B" },
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
             "properties": [
-              { "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
             ]
           }
         ]
@@ -87,8 +109,16 @@
       "id": 2,
       "type": "timeseries",
       "title": "Per-sensor raw values (InfluxDB, flat 0 when no data)",
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 7 },
-      "datasource": { "type": "influxdb", "uid": "${influx_ds}" },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 7
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb-${company}"
+      },
       "targets": [
         {
           "refId": "A",
@@ -105,104 +135,170 @@
         },
         "overrides": []
       },
-      "description": "Raw per-sensor timeseries read directly from this company's InfluxDB (REQ-016b), via the $influx_ds datasource variable -- select the influxdb-<company> datasource matching the chosen company. Default 6h window (configurable via dashboard time range). fill(column: \"_value\", value: 0.0) plus noValue:0 renders a flat line at 0 rather than an empty panel when a sensor has no data in the window (REQ-017 / AC-014). Grouped by device_id + sensor_type so each sensor is its own series. Query language is Flux (matches the anomaly service's own from(bucket:\"spacenorm\") queries)."
+      "description": "Raw per-sensor timeseries read directly from this company's InfluxDB (REQ-016b), via a datasource derived from $company (influxdb-$company) -- no separate datasource picker needed. Default 6h window (configurable via dashboard time range). fill(column: \"_value\", value: 0.0) plus noValue:0 renders a flat line at 0 rather than an empty panel when a sensor has no data in the window (REQ-017 / AC-014). Grouped by device_id + sensor_type so each sensor is its own series. Query language is Flux (matches the anomaly service's own from(bucket:\"spacenorm\") queries)."
     },
     {
       "id": 3,
       "type": "table",
       "title": "Per-sensor retraining status",
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 15 },
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 15
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
       "targets": [
         {
           "refId": "A",
-          "expr": "spacenorm_anomaly_retrain_success{company=\"$company\", workplace=\"$workplace\"}",
+          "expr": "spacenorm_anomaly_retrain_success{company=\"${company:text}\", workplace=\"$workplace\"}",
           "format": "table",
           "instant": true
         },
         {
           "refId": "B",
-          "expr": "spacenorm_anomaly_retrain_last_timestamp_seconds{company=\"$company\", workplace=\"$workplace\"} * 1000",
+          "expr": "spacenorm_anomaly_retrain_last_timestamp_seconds{company=\"${company:text}\", workplace=\"$workplace\"} * 1000",
           "format": "table",
           "instant": true
         },
         {
           "refId": "C",
-          "expr": "spacenorm_anomaly_max_mae{company=\"$company\", workplace=\"$workplace\"}",
+          "expr": "spacenorm_anomaly_max_mae{company=\"${company:text}\", workplace=\"$workplace\"}",
           "format": "table",
           "instant": true
         }
       ],
       "transformations": [
         {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "pattern": "^(Time|device|sensor|Value.*)$"
+            }
+          }
+        },
+        {
           "id": "joinByField",
-          "options": { "byField": "device", "mode": "outer" }
+          "options": {
+            "byField": "sensor",
+            "mode": "outer"
+          }
         },
         {
           "id": "organize",
           "options": {
             "excludeByName": {
-              "Time": true, "Time 1": true, "Time 2": true, "Time 3": true,
-              "company": true, "company 1": true, "company 2": true, "company 3": true,
-              "workplace": true, "workplace 1": true, "workplace 2": true, "workplace 3": true,
-              "sensor 2": true, "sensor 3": true
+              "Time": true,
+              "Time 1": true,
+              "Time 2": true,
+              "Time 3": true,
+              "device 1": true,
+              "device 2": true
             },
             "renameByName": {
-              "sensor": "sensor",
-              "sensor 1": "sensor",
               "Value #A": "retrain_success",
               "Value #B": "last_training_time",
               "Value #C": "max_mae"
             },
             "indexByName": {
-              "device": 0, "sensor": 1, "sensor 1": 1,
-              "retrain_success": 2, "last_training_time": 3, "max_mae": 4
+              "device": 0,
+              "sensor": 1,
+              "retrain_success": 2,
+              "last_training_time": 3,
+              "max_mae": 4
             }
           }
         },
         {
           "id": "sortBy",
-          "options": { "fields": {}, "sort": [{ "field": "device" }] }
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "sensor"
+              }
+            ]
+          }
         }
       ],
       "fieldConfig": {
         "defaults": {},
         "overrides": [
           {
-            "matcher": { "id": "byName", "options": "retrain_success" },
+            "matcher": {
+              "id": "byName",
+              "options": "retrain_success"
+            },
             "properties": [
               {
                 "id": "mappings",
                 "value": [
-                  { "type": "value", "options": { "0": { "text": "FAIL", "color": "red" }, "1": { "text": "OK", "color": "green" } } }
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "FAIL",
+                        "color": "red"
+                      },
+                      "1": {
+                        "text": "OK",
+                        "color": "green"
+                      }
+                    }
+                  }
                 ]
               },
-              { "id": "custom.cellOptions", "value": { "type": "color-background", "mode": "basic" } }
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              }
             ]
           },
           {
-            "matcher": { "id": "byName", "options": "last_training_time" },
-            "properties": [ { "id": "unit", "value": "dateTimeAsIso" } ]
+            "matcher": {
+              "id": "byName",
+              "options": "last_training_time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
           }
         ]
       },
-      "description": "Per-sensor retraining health (REQ-016c). retrain_success is 1 (OK) on the success path and 0 (FAIL) on a failure-return path -- design.md Q2 instruments both so a silently-failing retrain loop is visible instead of showing a stale last-success forever. last_training_time = retrain_last_timestamp_seconds rendered as an ISO datetime (multiplied by 1000 for Grafana's ms epoch). max_mae is the threshold basis computed at update time. Joined per device so each sensor row shows all three."
+      "description": "Per-sensor retraining health (REQ-016c). retrain_success is 1 (OK) on the success path and 0 (FAIL) on a failure-return path -- design.md Q2 instruments both so a silently-failing retrain loop is visible instead of showing a stale last-success forever. last_training_time = retrain_last_timestamp_seconds rendered as an ISO datetime (multiplied by 1000 for Grafana's ms epoch). max_mae is the threshold basis computed at update time. Joined per sensor (not device -- every sensor in one workplace shares the same device, so joining by device collapsed all sensors into one row) so each sensor gets its own row."
     },
     {
       "id": 4,
       "type": "timeseries",
       "title": "Per-sensor reconstruction error vs threshold",
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 23 },
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 23
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
       "targets": [
         {
           "refId": "A",
-          "expr": "spacenorm_anomaly_reconstruction_error_moving_avg{company=\"$company\", workplace=\"$workplace\"}",
+          "expr": "spacenorm_anomaly_reconstruction_error_moving_avg{company=\"${company:text}\", workplace=\"$workplace\"}",
           "legendFormat": "{{device}}/{{sensor}} recon-error (10-avg)"
         },
         {
           "refId": "B",
-          "expr": "spacenorm_anomaly_threshold{company=\"$company\", workplace=\"$workplace\"}",
+          "expr": "spacenorm_anomaly_threshold{company=\"${company:text}\", workplace=\"$workplace\"}",
           "legendFormat": "{{device}}/{{sensor}} threshold"
         }
       ],
@@ -210,9 +306,21 @@
         "defaults": {},
         "overrides": [
           {
-            "matcher": { "id": "byFrameRefID", "options": "B" },
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
             "properties": [
-              { "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [10, 10] } }
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
             ]
           }
         ]
