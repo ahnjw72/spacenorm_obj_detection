@@ -34,7 +34,7 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "query": "label_values(spacenorm_anomaly_last_message_timestamp_seconds{company=\"$company\"}, workplace)",
+        "query": "label_values(spacenorm_anomaly_last_message_timestamp_seconds{company=\"${company:text}\"}, workplace)",
         "refresh": 2,
         "includeAll": false,
         "multi": false,
