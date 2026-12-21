@@ -12,6 +12,15 @@
 # /api/v2/query?org=... suffix the service appends -- Grafana builds the API path
 # and passes org/bucket itself from the fields below.
 #
+# NETWORK REACHABILITY: cym and yujin's InfluxDB hosts are private-network
+# IPs unreachable from this Grafana host (confirmed: direct TCP connect times
+# out -- no VPN route covers those subnets from here). Their url: fields point
+# at influxdb_proxy_<company>, a small TCP relay (socat) pinned to that
+# company's own Swarm node -- which already has local LAN access to its own
+# InfluxDB -- declared in stack_monitoring.yml, reached via Swarm service-name
+# DNS on the `monitoring` overlay. gtec needs no proxy: its InfluxDB is
+# reachable via a public hostname (influx.spacenorm.com) directly.
+#
 # SECRET HANDLING (REQ-014, design.md §4): the per-company InfluxDB token is NEVER
 # a literal here. It is read at Grafana start from a Docker Swarm file-secret mounted
 # at /run/secrets/influxdb_token_<company>, via Grafana's native $__file{} file
@@ -29,7 +38,7 @@ datasources:
     uid: influxdb-cym
     type: influxdb
     access: proxy
-    url: http://10.241.87.117:8086
+    url: http://influxdb_proxy_cym:8086
     jsonData:
       version: Flux
       organization: chungyang
@@ -43,7 +52,7 @@ datasources:
     uid: influxdb-yujin
     type: influxdb
     access: proxy
-    url: http://10.241.147.61:8086
+    url: http://influxdb_proxy_yujin:8086
     jsonData:
       version: Flux
       organization: spacenorm

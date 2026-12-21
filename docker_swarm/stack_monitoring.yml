@@ -234,6 +234,51 @@ services:
         condition: any
         delay: 5s
 
+  # SPEC-MONITOR-001: per-company InfluxDB reverse proxies. Grafana (at
+  # gtec) has no network route to cym's or yujin's private InfluxDB IPs
+  # (confirmed: direct TCP connect times out from this host, while the
+  # Swarm overlay routes fine between sites for swarm-managed services).
+  # Each proxy is a dumb TCP relay (socat) pinned to that company's own
+  # node -- which already has local LAN access to its own InfluxDB, since
+  # the anomaly-detection service on that same node has always been able
+  # to read it for retraining -- joined to the `monitoring` overlay so
+  # Grafana can reach it by Swarm service-name DNS instead of the raw IP.
+  # gtec needs no proxy: its InfluxDB is reachable via a public hostname
+  # (influx.spacenorm.com) directly from this same site.
+  influxdb_proxy_cym:
+    image: alpine/socat:1.8.0.1
+    command: ["TCP-LISTEN:8086,fork,reuseaddr", "TCP:10.241.87.117:8086"]
+
+    networks:
+      - monitoring
+
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.server == cym
+      restart_policy:
+        condition: any
+        delay: 5s
+
+  influxdb_proxy_yujin:
+    image: alpine/socat:1.8.0.1
+    command: ["TCP-LISTEN:8086,fork,reuseaddr", "TCP:10.241.147.61:8086"]
+
+    networks:
+      - monitoring
+
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.server == yujin
+      restart_policy:
+        condition: any
+        delay: 5s
+
 networks:
   monitoring:
     driver: overlay
@@ -271,7 +316,7 @@ configs:
 
   grafana_dashboard_provider_cfg:
     external: true
-    name: grafana_dashboard_provider_cfg_93c80baedda1
+    name: grafana_dashboard_provider_cfg_b108b0f59f45
 
   grafana_dashboard_fleet:
     external: true
@@ -299,7 +344,7 @@ configs:
 
   grafana_dashboard_anomaly_workspace:
     external: true
-    name: grafana_dashboard_anomaly_workspace_b8e1dd38ca1c
+    name: grafana_dashboard_anomaly_workspace_000f93ac322a
 
 secrets:
   grafana_admin_password:
