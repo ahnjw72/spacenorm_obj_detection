@@ -46,6 +46,7 @@ services:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
       - "--storage.tsdb.retention.time=60d"
+      - "--web.enable-admin-api"
 
     configs:
       - source: prometheus_cfg
@@ -336,7 +337,7 @@ configs:
 
   grafana_datasource_influxdb:
     external: true
-    name: grafana_datasource_influxdb_e7b84e8ea7e5
+    name: grafana_datasource_influxdb_1faa8bbaa80a
 
   grafana_dashboard_anomaly_fleet:
     external: true
@@ -344,7 +345,7 @@ configs:
 
   grafana_dashboard_anomaly_workspace:
     external: true
-    name: grafana_dashboard_anomaly_workspace_000f93ac322a
+    name: grafana_dashboard_anomaly_workspace_75eb4bb88d6b
 
 secrets:
   grafana_admin_password:
