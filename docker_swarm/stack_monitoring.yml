@@ -46,7 +46,6 @@ services:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
       - "--storage.tsdb.retention.time=60d"
-      - "--web.enable-admin-api"
 
     configs:
       - source: prometheus_cfg
