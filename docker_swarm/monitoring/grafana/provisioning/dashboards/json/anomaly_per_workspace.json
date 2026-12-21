@@ -309,12 +309,12 @@
         {
           "refId": "A",
           "expr": "spacenorm_anomaly_reconstruction_error_moving_avg{company=\"${company:text}\", workplace=\"$workplace\"}",
-          "legendFormat": "{{device}}/{{sensor}} recon-error (10-avg)"
+          "legendFormat": "{{device}}/{{sensor}}"
         },
         {
           "refId": "B",
           "expr": "spacenorm_anomaly_threshold{company=\"${company:text}\", workplace=\"$workplace\"}",
-          "legendFormat": "{{device}}/{{sensor}} threshold"
+          "legendFormat": "{{device}}/{{sensor}}"
         }
       ],
       "fieldConfig": {
@@ -340,7 +340,7 @@
           }
         ]
       },
-      "description": "Per-sensor reconstruction error vs threshold (REQ-016d). The solid series is reconstruction_error_moving_avg (mean of the last ten in-app computations -- design.md Q3 pins the semantics to ten computations, independent of scrape cadence); the dashed series is the threshold gauge (= max_mae * weight), the horizontal line the error must stay below. A moving-average crossing above its threshold line is the dashboard-visible anomaly condition. Before ten errors accumulate the moving-average series reflects the partial window (acceptance.md Edge Cases)."
+      "description": "Per-sensor reconstruction error vs threshold (REQ-016d). The solid series is reconstruction_error_moving_avg (mean of the last ten in-app computations -- design.md Q3 pins the semantics to ten computations, independent of scrape cadence); the dashed series is the threshold gauge (= max_mae * weight), the horizontal line the error must stay below. Both series share one legend name per sensor (distinguished only by the dashed line style) so clicking one sensor in the legend toggles its error AND threshold line together, instead of needing two separate selections. A moving-average crossing above its threshold line is the dashboard-visible anomaly condition. Before ten errors accumulate the moving-average series reflects the partial window (acceptance.md Edge Cases)."
     }
   ]
 }
