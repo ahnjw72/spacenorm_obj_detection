@@ -39,6 +39,21 @@
         "includeAll": false,
         "multi": false,
         "sort": 1
+      },
+      {
+        "name": "device",
+        "type": "query",
+        "label": "Device",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": "label_values(spacenorm_anomaly_last_message_timestamp_seconds{company=\"${company:text}\", workplace=\"$workplace\"}, device)",
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "sort": 1,
+        "hide": 2
       }
     ]
   },
@@ -122,7 +137,7 @@
       "targets": [
         {
           "refId": "A",
-          "query": "from(bucket: \"spacenorm\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r[\"_field\"] == \"v\")\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"device_id\", \"sensor_type\"])\n  |> group(columns: [\"device_id\", \"sensor_type\"])\n  |> fill(column: \"_value\", value: 0.0)"
+          "query": "from(bucket: \"spacenorm\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r[\"_field\"] == \"v\")\n  |> filter(fn: (r) => r[\"device_id\"] == \"$device\")\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\", \"device_id\", \"sensor_type\"])\n  |> group(columns: [\"device_id\", \"sensor_type\"])\n  |> fill(column: \"_value\", value: 0.0)"
         }
       ],
       "fieldConfig": {
@@ -135,7 +150,7 @@
         },
         "overrides": []
       },
-      "description": "Raw per-sensor timeseries read directly from this company's InfluxDB (REQ-016b), via a datasource derived from $company (influxdb-$company) -- no separate datasource picker needed. Default 6h window (configurable via dashboard time range). fill(column: \"_value\", value: 0.0) plus noValue:0 renders a flat line at 0 rather than an empty panel when a sensor has no data in the window (REQ-017 / AC-014). Grouped by device_id + sensor_type so each sensor is its own series. Query language is Flux (matches the anomaly service's own from(bucket:\"spacenorm\") queries)."
+      "description": "Raw per-sensor timeseries read directly from this company's InfluxDB (REQ-016b), via a datasource derived from $company (influxdb-$company) -- no separate datasource picker needed. Default 6h window (configurable via dashboard time range). fill(column: \"_value\", value: 0.0) plus noValue:0 renders a flat line at 0 rather than an empty panel when a sensor has no data in the window (REQ-017 / AC-014). Filtered to this workplace's real unique device_id (derived via the hidden $device variable -- not the config-tree device-model key, which is identical across every workplace at a company). Grouped by sensor_type so each sensor is its own series. Query language is Flux (matches the anomaly service's own from(bucket:\"spacenorm\") queries)."
     },
     {
       "id": 3,
