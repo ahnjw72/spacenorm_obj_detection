@@ -94,8 +94,8 @@
         },
         {
           "refId": "B",
-          "expr": "increase(spacenorm_anomaly_alarm_total{company=\"${company:text}\", workplace=\"$workplace\"}[5m])",
-          "legendFormat": "alarms raised (5m)"
+          "expr": "spacenorm_anomaly_alarm_active{company=\"${company:text}\", workplace=\"$workplace\"}",
+          "legendFormat": "alarm active"
         }
       ],
       "fieldConfig": {
@@ -132,7 +132,7 @@
           }
         ]
       },
-      "description": "Per-workplace anomaly state (REQ-016a). num_anomalies is the current aggregated anomaly count; 'alarms raised (5m)' is the should_alarm-gated alarm counter's rate (increase of spacenorm_anomaly_alarm_total, which increments only when should_alarm is true -- design.md §3). A non-zero alarms-raised series is the dashboard-visible 'should_alarm fired' signal."
+      "description": "Per-workplace anomaly state (REQ-016a). num_anomalies is the current aggregated anomaly count; 'alarm active' is a plain 1/0 gauge reflecting should_alarm's current value each reporting cycle (spacenorm_anomaly_alarm_active) -- not an accumulated count. 1 means this workplace is alarmed right now; 0 means it is not, regardless of how long the alarm has been active or how many cycles it persisted."
     },
     {
       "id": 2,
