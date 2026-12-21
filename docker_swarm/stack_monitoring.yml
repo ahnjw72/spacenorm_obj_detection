@@ -106,10 +106,10 @@ services:
         target: /etc/grafana/provisioning/datasources/influxdb.yml
         mode: 0444
       - source: grafana_dashboard_anomaly_fleet
-        target: /etc/grafana/provisioning/dashboards/json/anomaly_fleet_overview.json
+        target: /etc/grafana/provisioning/dashboards/json/anomaly_detect/anomaly_fleet_overview.json
         mode: 0444
       - source: grafana_dashboard_anomaly_workspace
-        target: /etc/grafana/provisioning/dashboards/json/anomaly_per_workspace.json
+        target: /etc/grafana/provisioning/dashboards/json/anomaly_detect/anomaly_per_workspace.json
         mode: 0444
 
     volumes:
@@ -263,7 +263,7 @@ configs:
   # then update the `name:` below to match.
   prometheus_cfg:
     external: true
-    name: prometheus_cfg_67d8fc9fc971
+    name: prometheus_cfg_536c64b1859d
 
   grafana_datasource_cfg:
     external: true
@@ -275,11 +275,11 @@ configs:
 
   grafana_dashboard_fleet:
     external: true
-    name: grafana_dashboard_fleet_b48e9f629f14
+    name: grafana_dashboard_fleet_cd44d7f6dc15
 
   grafana_dashboard_per_camera:
     external: true
-    name: grafana_dashboard_per_camera_ddd2ad4725d3
+    name: grafana_dashboard_per_camera_c3c208258f55
 
   grafana_dashboard_cctv_config:
     external: true
@@ -287,19 +287,19 @@ configs:
 
   gateway_nginx_cfg:
     external: true
-    name: gateway_nginx_cfg_4818772a21a2
+    name: gateway_nginx_cfg_2bcf8ba8286f
 
   grafana_datasource_influxdb:
     external: true
-    name: grafana_datasource_influxdb_000000000000
+    name: grafana_datasource_influxdb_e7b84e8ea7e5
 
   grafana_dashboard_anomaly_fleet:
     external: true
-    name: grafana_dashboard_anomaly_fleet_000000000000
+    name: grafana_dashboard_anomaly_fleet_97a10072896f
 
   grafana_dashboard_anomaly_workspace:
     external: true
-    name: grafana_dashboard_anomaly_workspace_000000000000
+    name: grafana_dashboard_anomaly_workspace_b8e1dd38ca1c
 
 secrets:
   grafana_admin_password:
