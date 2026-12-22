@@ -28,6 +28,24 @@ scrape_configs:
         labels:
           group: 'spacenorm_obj_detection'
 
+  # SPEC-MONITOR-001 M2 (REQ-011 / REQ-012 / Q5-A): scrape the anomaly-detection
+  # fleet by Swarm service name, mirroring the spacenorm_obj_detection job above.
+  # Each spacenorm_anomaly_detect_<company> service is one replica pinned per
+  # company node, so the plain service-name VIP routes to the single real task --
+  # no tasks.<service> indirection needed (same reasoning as the obj_detection job).
+  # Port 9004 is the single source of truth (prom_port in the anomaly service's
+  # spacenorm_cfg/behavior/default.json; Q4). Reachability (Q5-A) depends on the
+  # prometheus service joining the external spacenorm_anomaly_detect_default overlay
+  # -- wired in stack_monitoring.yml at M3, not here.
+  - job_name: 'spacenorm_anomaly_detect'
+    static_configs:
+      - targets:
+          - 'spacenorm_anomaly_detect_cym:9004'
+          - 'spacenorm_anomaly_detect_yujin:9004'
+          - 'spacenorm_anomaly_detect_gtec:9004'
+        labels:
+          group: 'spacenorm_anomaly_detect'
+
   - job_name: 'cadvisor'
     dns_sd_configs:
       - names: ['tasks.cadvisor']

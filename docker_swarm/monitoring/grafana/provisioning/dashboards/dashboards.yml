@@ -17,3 +17,19 @@ providers:
     options:
       path: /etc/grafana/provisioning/dashboards/json
       foldersFromFilesStructure: false
+
+  # SPEC-MONITOR-001: anomaly-detection dashboards get their own top-level
+  # Grafana folder, distinct from spacenorm_obj_detection's, via a separate
+  # provider pointed at a separate container-side subdirectory (see the
+  # matching target paths under docker_swarm/stack_monitoring.yml's
+  # grafana_dashboard_anomaly_* configs).
+  - name: spacenorm_anomaly_detect
+    orgId: 1
+    folder: "spacenorm_anomaly_detect"
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/provisioning/dashboards/json/anomaly_detect
+      foldersFromFilesStructure: false

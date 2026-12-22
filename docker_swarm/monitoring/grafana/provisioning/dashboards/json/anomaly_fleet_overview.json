@@ -1,0 +1,175 @@
+{
+  "uid": "spacenorm-anomaly-fleet-overview",
+  "title": "spacenorm_anomaly_detect / Fleet Overview",
+  "tags": ["spacenorm_anomaly_detect"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": { "from": "now-24h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "active_window_seconds",
+        "type": "custom",
+        "label": "Active window (s)",
+        "query": "60,300,900,3600",
+        "current": { "text": "300", "value": "300" },
+        "options": [
+          { "text": "60", "value": "60", "selected": false },
+          { "text": "300", "value": "300", "selected": true },
+          { "text": "900", "value": "900", "selected": false },
+          { "text": "3600", "value": "3600", "selected": false }
+        ],
+        "includeAll": false,
+        "multi": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Service up / down + uptime per company",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by(service)(label_replace(up{group=\"spacenorm_anomaly_detect\"}, \"service\", \"$1\", \"instance\", \"(.+):\\\\d+\"))",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        },
+        {
+          "expr": "sum by(service)(label_replace((time() - process_start_time_seconds{group=\"spacenorm_anomaly_detect\"}) and on(instance) (up{group=\"spacenorm_anomaly_detect\"} == 1), \"service\", \"$1\", \"instance\", \"(.+):\\\\d+\"))",
+          "format": "table",
+          "instant": true,
+          "refId": "B"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": { "byField": "service", "mode": "outer" }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true, "Time 1": true, "Time 2": true },
+            "renameByName": {
+              "Value #A": "status",
+              "Value #B": "uptime_seconds"
+            },
+            "indexByName": { "service": 0, "status": 1, "uptime_seconds": 2 }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": { "fields": {}, "sort": [{ "field": "service" }] }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "status" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  { "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } }
+                ]
+              },
+              { "id": "custom.cellOptions", "value": { "type": "color-background", "mode": "basic" } }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "uptime_seconds" },
+            "properties": [
+              { "id": "unit", "value": "s" }
+            ]
+          }
+        ]
+      },
+      "description": "Service health per anomaly-detection company service (Q5-A). status from Prometheus's own up series for group=spacenorm_anomaly_detect; a DOWN company's uptime cell is genuinely absent (gated 'and on(instance) up == 1'), matching 'meaningless to show when down'. uptime = time() - process_start_time_seconds (ProcessCollector, auto-exposed once start_http_server runs; REQ-015). The service label is derived from the scrape instance (spacenorm_anomaly_detect_<company>:9002) via label_replace, stripping the :9002 port suffix."
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Active vs total workspaces per company",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "count by(company)(count by(company, workplace)(spacenorm_anomaly_last_message_timestamp_seconds))",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        },
+        {
+          "expr": "count by(company)(max by(company, workplace)((time() - spacenorm_anomaly_last_message_timestamp_seconds) < bool $active_window_seconds) == 1)",
+          "format": "table",
+          "instant": true,
+          "refId": "B"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": { "byField": "company", "mode": "outer" }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true, "Time 1": true, "Time 2": true },
+            "renameByName": {
+              "Value #A": "total_workspaces",
+              "Value #B": "active_workspaces"
+            },
+            "indexByName": { "company": 0, "active_workspaces": 1, "total_workspaces": 2 }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": { "fields": {}, "sort": [{ "field": "company" }] }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "company" },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Drill down to Per-Workspace dashboard",
+                    "url": "/d/spacenorm-anomaly-per-workspace/spacenorm-anomaly-detect-per-workspace?var-company=${__data.fields.company}",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "description": "Workspace = workplace granularity (plan.md Terminology Decision). total_workspaces = distinct workplace label values seen per company. active_workspaces = workplaces with >=1 sensor whose last_message_timestamp is within the $active_window_seconds window (default 300s): the inner 'max by(company, workplace)(... < bool N == 1)' yields 1 for any workplace with at least one in-window sensor, and the outer count sums those. Clicking a company drills into the Per-Workspace dashboard with that company pre-selected (REQ-019)."
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Anomalies in the last 24h (per company)",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by(company)(increase(spacenorm_anomaly_alarm_total[24h]))",
+          "legendFormat": "{{company}}",
+          "refId": "A"
+        }
+      ],
+      "description": "Last-24h anomaly volume per company, derived from the per-workplace alarm counter's scrape history (increase(spacenorm_anomaly_alarm_total[24h]); REQ-015, design.md §3). The counter increments only when should_alarm is true; its monotonic history is what makes the windowed increase() meaningful. No new InfluxDB write (REQ-010 keeps InfluxDB read-only)."
+    }
+  ]
+}
