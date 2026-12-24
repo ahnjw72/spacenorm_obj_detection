@@ -49,7 +49,7 @@ from .utils.dynamic_config import (
 )
 from .utils.metrics import (
     start_metrics_server, detector_threads_active, detector_threads_expected,
-    camera_last_frame_timestamp, detections_total, mqtt_connected,
+    camera_last_frame_timestamp, occupancy_reported, mqtt_connected,
     detection_interval_seconds, detection_period_configured_seconds,
     set_camera_info, set_camera_status, remove_camera_metrics,
 )
@@ -487,10 +487,10 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
             if num_detected_boxes == 0:
                 consecutive_frame_with_persons = 0
 
-            detections_total.labels(camera=key).inc()
-
             if not prevent_report:
-                
+
+                occupancy_reported.labels(camera=key).set(num_detected_boxes)
+
                 # If MQTT is enabled, publish the number of detected boxes to the MQTT broker
                 if mqtt_broker_addr: # if MQTT is enabled
                     report_via_mqtt(num_detected_boxes, mqtt_client, mqtt_topic, key)

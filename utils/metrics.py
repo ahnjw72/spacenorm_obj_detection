@@ -22,8 +22,9 @@ camera_last_frame_timestamp = Gauge(
     'spacenorm_camera_last_frame_timestamp', 'Epoch of last successfully grabbed frame', ['camera'])
 camera_reconnect_attempts_total = Counter(
     'spacenorm_camera_reconnect_attempts_total', 'Cumulative RTSP (re)connect attempts', ['camera'])
-detections_total = Counter(
-    'spacenorm_detections_total', 'Cumulative occupancy-report events', ['camera'])
+occupancy_reported = Gauge(
+    'spacenorm_occupancy_reported',
+    'num_detected_boxes value at the last occupancy report (MQTT/API), per camera', ['camera'])
 mqtt_connected = Gauge(
     'spacenorm_mqtt_connected', 'Per-camera MQTT client connection state (0/1)', ['camera'])
 
@@ -143,7 +144,7 @@ def remove_camera_metrics(camera):
     remove_camera_info(camera)
     remove_camera_status(camera)
     for metric in (camera_last_frame_timestamp,
-                   camera_reconnect_attempts_total, detections_total, mqtt_connected,
+                   camera_reconnect_attempts_total, occupancy_reported, mqtt_connected,
                    detection_interval_seconds, detection_period_configured_seconds):
         try:
             metric.remove(camera)

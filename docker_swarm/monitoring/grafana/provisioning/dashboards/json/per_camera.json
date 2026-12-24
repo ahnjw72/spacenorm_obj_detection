@@ -89,15 +89,16 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Detection events (counts, 2m)",
+      "title": "Occupancy Report (# detected)",
       "gridPos": { "h": 6, "w": 24, "x": 0, "y": 12 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "increase(spacenorm_detections_total{camera=\"$camera\"}[2m])",
+          "expr": "spacenorm_occupancy_reported{camera=\"$camera\"}",
           "legendFormat": "{{camera}}"
         }
-      ]
+      ],
+      "description": "num_detected_boxes at the moment it was last reported (MQTT/API), per camera -- shows occupancy count over time rather than a rate of report events."
     },
     {
       "id": 5,
