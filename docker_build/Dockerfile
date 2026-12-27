@@ -209,9 +209,19 @@ RUN pip install --no-cache-dir \
 # numpy past 1.x, breaking the OpenCV .so that was compiled against numpy 1.26.4.
 RUN pip install --no-cache-dir tensorrt-cu12 "nvidia-modelopt[onnx]>=0.44"
 
+# ml_dtypes pinned explicitly: onnx only declares "ml_dtypes>=0.5.4", and
+# ml_dtypes 0.6.0+ raised its own floor to numpy>=2.0 and compiles its C
+# extension against the numpy 2.0 ABI. Left unpinned, pip resolves the
+# latest ml_dtypes, which the numpy re-pin below then silently breaks
+# (numpy downgraded, but ml_dtypes' compiled .so still built for numpy 2.0's
+# C-API -- "RuntimeError: module was compiled against NumPy C-API version
+# 0x12 ... but the running NumPy has C-API version 0x11"). 0.5.4 is the
+# last release still declaring numpy>=1.21.2 for Python 3.10, and exactly
+# satisfies onnx's own floor.
 RUN pip uninstall -y onnxruntime 2>/dev/null || true && \
     pip install --no-cache-dir \
         "onnx>=1.12.0,<2.0.0" \
+        "ml_dtypes==0.5.4" \
         onnxslim \
         onnxruntime-gpu
 
