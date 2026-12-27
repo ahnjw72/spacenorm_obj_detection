@@ -184,11 +184,15 @@ RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
         --index-url https://download.pytorch.org/whl/cu128
 
 # Runtime Python dependencies (inference-only; training packages excluded)
+# python-snappy: Prometheus remote-write's required wire compression
+# (utils/remote_write.py). Installs via the cramjam backend (prebuilt
+# manylinux wheel) -- no libsnappy-dev / apt-get needed at build time.
 RUN pip install --no-cache-dir \
     numpy==1.26.4 \
     matplotlib==3.8.4 \
     pillow \
     prometheus_client \
+    python-snappy \
     paho-mqtt \
     pyyaml \
     requests \

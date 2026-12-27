@@ -53,6 +53,7 @@ from .utils.metrics import (
     detection_interval_seconds, detection_period_configured_seconds,
     set_camera_info, set_camera_status, remove_camera_metrics,
 )
+from .utils.remote_write import start_remote_write_sender, push_occupancy_live
 
 import urllib.parse
 
@@ -495,6 +496,7 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
             if not prevent_report:
 
                 occupancy_reported.labels(camera=key).set(num_detected_boxes)
+                push_occupancy_live(key, num_detected_boxes)
 
                 # If MQTT is enabled, publish the number of detected boxes to the MQTT broker
                 if mqtt_broker_addr: # if MQTT is enabled
@@ -1090,6 +1092,10 @@ def main():
     logger.info(cfg)
 
     start_metrics_server(METRICS_PORT)
+    start_remote_write_sender(
+        url=getattr(cfg, "prometheus_remote_write_url", None),
+        enabled=getattr(cfg, "prometheus_remote_write_enabled", False),
+    )
 
     if getattr(cfg, "config_method", "static") == "static":
         init_cctv_data(cfg.spacenorm_sensor_cfg_file)
