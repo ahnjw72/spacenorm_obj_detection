@@ -395,14 +395,19 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
 
         img = cam.read()
 
-        if img is None:
+        # cam.read() returns the last successfully grabbed frame forever
+        # once one exists -- it never goes back to None on a dead
+        # connection (see RTSP_Camera.is_stale()'s docstring). So "img is
+        # None" alone can't detect a camera that's actually unreachable;
+        # is_stale() is what catches that case.
+        if img is None or cam.is_stale():
             set_camera_status(key, STATUS_RTSP_UNREACHABLE)
-            logger.error(f"[{key}] cam.read() to return None --> retry to read() after short sleep")
+            logger.error(f"[{key}] no live frame available (cam.read() returned None or is_stale()) --> retry to read() after short sleep")
             time.sleep(1.0)  # Short sleep before retrying
             continue
 
         set_camera_status(key, STATUS_CONNECTED)
-        camera_last_frame_timestamp.labels(camera=key).set(time.time())
+        camera_last_frame_timestamp.labels(camera=key).set(cam.last_frame_ts)
 
         (H, W) = img.shape[:2]
 

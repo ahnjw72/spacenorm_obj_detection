@@ -660,6 +660,7 @@ def grab_img(cam):
                     cam.frame_unchanged_since = None
 
                 cam.img_handle = img_handle
+                cam.last_frame_ts = now
 
     if cam.cap is not None:
         logger.info(f"[{key}] [grab_img() thread] releasing cam.cap before exiting.")
@@ -756,10 +757,11 @@ class RTSP_Camera():
         # 3. Metadata Setup
         self.is_opened = True
         self.img_height, self.img_width, _ = img_handle.shape
-        
+
         # Update the handle safely using the lock
         with self.read_lock:
             self.img_handle = img_handle
+            self.last_frame_ts = time.time()
 
         # 4. Thread Launch: Start the background 'grab_img' thread
         with self.thread_running_lock:
@@ -828,6 +830,35 @@ class RTSP_Camera():
             except Exception as e:
                 logger.error(f"[{key}] Error copying img_handle: {e}")
                 return None
+
+    def is_stale(self):
+        """True when the cached img_handle read() keeps returning can no
+        longer be trusted as live video, even though it's never None.
+
+        read() returns the last successfully grabbed frame forever once one
+        exists -- grab_img() never clears img_handle on a failed reconnect
+        (see its "not success" branch above). That means a camera whose
+        network path is dead looks identical to a healthy one from read()'s
+        contract alone: confirmed live when two CCTVs went unreachable and
+        kept serving the same ~2-hour-old frame with no error, no None, and
+        a last-frame-timestamp metric that looked fresh because it was
+        stamped from wall-clock time rather than this field.
+
+        Two independent checks, since a camera can fail either way:
+          - no successful raw read in over STALE_FRAME_TIMEOUT_SEC: the
+            connection itself is dead (open_rtsp_universal() retrying with
+            nothing to show for it).
+          - the fingerprint watchdog already detected unchanged content for
+            over STALE_FRAME_TIMEOUT_SEC: the connection is up but the
+            source's encoder is frozen.
+        """
+        with self.read_lock:
+            if time.time() - self.last_frame_ts > STALE_FRAME_TIMEOUT_SEC:
+                return True
+            if self.frame_unchanged_since is not None and \
+                    time.time() - self.frame_unchanged_since > STALE_FRAME_TIMEOUT_SEC:
+                return True
+            return False
 
     def release(self):
         key = self.spacenorm_device_key
