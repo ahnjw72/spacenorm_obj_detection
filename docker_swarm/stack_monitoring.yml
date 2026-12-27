@@ -46,6 +46,12 @@ services:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
       - "--storage.tsdb.retention.time=60d"
+      # Event-driven occupancy push (utils/remote_write.py), supplementing
+      # the pull-based /metrics scrape -- no new network exposure, since
+      # every spacenorm_obj_detection_<site> service already shares the
+      # spacenorm_obj_detection_default overlay network with this service
+      # for scraping. /api/v1/write is never published through `gateway`.
+      - "--web.enable-remote-write-receiver"
 
     configs:
       - source: prometheus_cfg
@@ -324,7 +330,7 @@ configs:
 
   grafana_dashboard_per_camera:
     external: true
-    name: grafana_dashboard_per_camera_c3c208258f55
+    name: grafana_dashboard_per_camera_a51c0e2ff68d
 
   grafana_dashboard_cctv_config:
     external: true
@@ -344,7 +350,7 @@ configs:
 
   grafana_dashboard_anomaly_workspace:
     external: true
-    name: grafana_dashboard_anomaly_workspace_75eb4bb88d6b
+    name: grafana_dashboard_anomaly_workspace_05c9aa4f49b6
 
 secrets:
   grafana_admin_password:

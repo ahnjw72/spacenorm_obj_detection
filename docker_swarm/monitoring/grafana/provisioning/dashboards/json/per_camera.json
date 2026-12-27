@@ -92,13 +92,27 @@
       "title": "Occupancy Report (# detected)",
       "gridPos": { "h": 6, "w": 24, "x": 0, "y": 12 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "barAlignment": 0,
+            "barWidthFactor": 0.1,
+            "lineWidth": 1,
+            "fillOpacity": 100,
+            "showPoints": "always",
+            "pointSize": 6,
+            "spanNulls": false
+          }
+        }
+      },
       "targets": [
         {
-          "expr": "spacenorm_occupancy_reported{camera=\"$camera\"}",
+          "expr": "spacenorm_occupancy_reported_live{camera=\"$camera\"}",
           "legendFormat": "{{camera}}"
         }
       ],
-      "description": "num_detected_boxes at the moment it was last reported (MQTT/API), per camera -- shows occupancy count over time rather than a rate of report events."
+      "description": "num_detected_boxes at the moment it was last reported (MQTT/API), per camera -- pushed event-driven via Prometheus remote-write (utils/remote_write.py), so every report shows as its own point regardless of scrape timing. Blank for a camera until that site's service has prometheus_remote_write_enabled turned on (staged rollout)."
     },
     {
       "id": 5,
