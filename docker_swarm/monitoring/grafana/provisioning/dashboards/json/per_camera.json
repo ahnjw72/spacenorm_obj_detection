@@ -109,10 +109,11 @@
       "targets": [
         {
           "expr": "spacenorm_occupancy_reported_live{camera=\"$camera\"}",
-          "legendFormat": "{{camera}}"
+          "legendFormat": "{{camera}}",
+          "interval": "1s"
         }
       ],
-      "description": "num_detected_boxes at the moment it was last reported (MQTT/API), per camera -- pushed event-driven via Prometheus remote-write (utils/remote_write.py), so every report shows as its own point regardless of scrape timing. Blank for a camera until that site's service has prometheus_remote_write_enabled turned on (staged rollout)."
+      "description": "num_detected_boxes at the moment it was last reported (MQTT/API), per camera -- pushed event-driven via Prometheus remote-write (utils/remote_write.py), so every report shows as its own point regardless of scrape timing. interval=1s overrides Grafana's default 15s query step (the datasource has no jsonData.timeInterval set), so the range query actually samples finely enough to resolve individual report events instead of re-binning the now-precise remote-write data back down to 15s. Blank for a camera until that site's service has prometheus_remote_write_enabled turned on (staged rollout)."
     },
     {
       "id": 5,
