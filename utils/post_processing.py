@@ -3,9 +3,10 @@
 ##################################################################
 import datetime
 import logging
+import os
 import cv2
 import numpy as np
-from math import atan2
+from math import atan2, ceil
 
 #logger = logging.getLogger('spacenorm_person_detect')
 logger = logging.getLogger(__name__)
@@ -343,9 +344,20 @@ def check_bb_on_background(img, boxes, confs, clss, remove_member, args, kernel,
 # @MX:ANCHOR: [AUTO] StationaryTrack -- per-detection geometric track record (REQ-004); one per live detection, held by StationaryTrackStore.
 # @MX:REASON: fan_in >= 3 -- created/read by filter_stationary_objects, asserted by the AC-011..AC-015 tests, and referenced at the spacenorm_obj_detection.py call site.
 class StationaryTrack:
-    """One geometric track: a box the gate is watching across cycles (REQ-004)."""
+    """One geometric track: a box the gate is watching across cycles (REQ-004).
 
-    __slots__ = ("bbox", "centroid", "size", "stationary_streak", "miss_count")
+    v0.2.0 adds two independent one-shot capture flags (REQ-019):
+    ``near_miss_saved`` and ``filtered_saved``. Each is set when the capture
+    layer saves the corresponding class of pre-label for this track, and both
+    are reset to False whenever the gate resets ``stationary_streak`` to 0
+    (REQ-010 reset path), so the track can be captured afresh after it moves
+    and re-stabilises.
+    """
+
+    __slots__ = (
+        "bbox", "centroid", "size", "stationary_streak", "miss_count",
+        "near_miss_saved", "filtered_saved",
+    )
 
     def __init__(self, bbox, centroid, size):
         self.bbox = bbox                      # last matched xyxy box
@@ -353,6 +365,8 @@ class StationaryTrack:
         self.size = size                      # (w, h)
         self.stationary_streak = 0            # consecutive in-tolerance cycles
         self.miss_count = 0                   # consecutive unmatched cycles
+        self.near_miss_saved = False          # one-shot near-miss capture flag (REQ-019)
+        self.filtered_saved = False           # one-shot filtered capture flag (REQ-019)
 
 
 class StationaryTrackStore:
@@ -364,10 +378,13 @@ class StationaryTrackStore:
     for one camera.
     """
 
-    __slots__ = ("_tracks",)
+    __slots__ = ("_tracks", "_last_sweep_ts")
 
     def __init__(self):
         self._tracks = []
+        # last time the lazy retention sweep ran for this store (0 == never);
+        # used to rate-limit cleanup so it carries no background thread.
+        self._last_sweep_ts = 0.0
 
     def tracks(self):
         """Return the live tracks (test + introspection hook)."""
@@ -423,10 +440,169 @@ def _within_size_tol(s_old, s_new, size_tol):
     return max(frac(s_old[0], s_new[0]), frac(s_old[1], s_new[1])) <= size_tol
 
 
+# ---------------------------------------------------------------------------
+# SPEC-STATIONARY-GATE-001 v0.2.0 — dataset-mining capture layer.
+#
+# When the gate's geometry marks a box as near-stationary (near-miss) or
+# suppresses it (filtered), the capture layer saves the raw frame + a YOLO
+# annotation as a cheap, FN/FP-rich pre-label for human review. These are the
+# hardest-negative and almost-correct examples, which are exactly the ones
+# worth mining. The capture layer is independent of the gate's own enable flag:
+# it does nothing unless stationary_capture_enable is set, and produces zero
+# side effects when disabled (AC-018). Captured pre-labels are review-only --
+# never promoted to ground truth and never auto-ingested (REQ-021).
+# ---------------------------------------------------------------------------
+
+# Capture subdirectory names (one per pre-label class).
+_CAPTURE_NEAR_MISS_SUBDIR = "near_miss"
+_CAPTURE_FILTERED_SUBDIR = "filtered"
+_CAPTURE_SUBDIRS = (_CAPTURE_NEAR_MISS_SUBDIR, _CAPTURE_FILTERED_SUBDIR)
+
+# Env var that overrides the default.json audit directory (REQ-017), so a
+# Docker host bind-mount can redirect capture output without a config edit.
+_CAPTURE_DIR_ENV_VAR = "SPACENORM_STATIONARY_GATE_AUDIT_DIR"
+
+# Lazy-cleanup cadence: the retention sweep runs at most once per this many
+# seconds per store, so cleanup carries no background thread and negligible
+# per-cycle cost (REQ-022).
+_CAPTURE_SWEEP_MIN_INTERVAL_SEC = 3600.0  # hourly
+
+
+def resolve_capture_dir(args):
+    """Resolve the capture output directory (REQ-017).
+
+    The ``SPACENORM_STATIONARY_GATE_AUDIT_DIR`` environment variable takes
+    precedence when present and non-empty; otherwise the ``default.json`` key
+    ``stationary_gate_audit_dir`` (exposed as ``args.stationary_gate_audit_dir``)
+    is used. No change to ``utils/config_loader.py`` is required -- the key is a
+    plain ``"detector"``/``"capture"`` category entry resolved by the existing
+    schema flattening.
+    """
+    env_dir = os.environ.get(_CAPTURE_DIR_ENV_VAR, "")
+    if env_dir:
+        return env_dir
+    return getattr(args, "stationary_gate_audit_dir", "") or "./logs/stationary_audit"
+
+
+# @MX:ANCHOR: [AUTO] write_stationary_capture_annotation -- dedicated YOLO annotation writer for the v0.2.0 capture layer (REQ-020).
+# @MX:REASON: fan_in >= 3 -- called by the capture save path, exercised by the AC-023/024 tests, and the sole annotation writer the capture layer uses (make_yolo_annotation_file is deliberately NOT reused).
+def write_stationary_capture_annotation(
+    annotation_filepath, boxes, clss, img_width, img_height
+):
+    """Write a YOLO-format .txt for a captured pre-label (REQ-020).
+
+    DELIBERATELY SEPARATE from utils/yolo_inference.py's
+    ``make_yolo_annotation_file()``: that writer encodes a
+    ``check_bb_on_background()`` background/person *status code* in the label
+    field (a different semantic domain). This writer uses the REAL detected
+    class id as the label, i.e. standard YOLO training-annotation semantics,
+    which is what a human reviewer and a downstream labeling tool expect. Only
+    the box-coordinate normalization math pattern is shared (reimplemented, not
+    imported) -- ``make_yolo_annotation_file()`` is never called or modified by
+    the capture layer (AC-023).
+
+    YOLO line format: ``<class_id> <x_center> <y_center> <width> <height>``,
+    all box values normalized to the image size.
+    """
+    dw = 1.0 / img_width
+    dh = 1.0 / img_height
+    with open(annotation_filepath, "w") as annotation_file:
+        for bb, cl in zip(boxes, clss):
+            x_center = (bb[0] + bb[2]) / 2.0 * dw
+            y_center = (bb[1] + bb[3]) / 2.0 * dh
+            width = (bb[2] - bb[0]) * dw
+            height = (bb[3] - bb[1]) * dh
+            # real detected class id as the YOLO label (standard training
+            # annotation semantics), not a background/person status code.
+            label = int(cl)
+            annotation_file.write(
+                f"{label} {x_center} {y_center} {width} {height}\n"
+            )
+
+
+def _save_capture_prelabel(capture_dir, subdir, key, img, bb, cl):
+    """Save one pre-label: the raw frame (NO boxes drawn) + its paired YOLO
+    annotation, under ``<capture_dir>/<subdir>/`` (REQ-021/REQ-022).
+
+    The frame is written exactly as captured -- no overlay -- so the reviewer
+    sees the original pixels and the viewer draws the box server-side from the
+    paired annotation (REQ-023). The ``.jpg`` and ``.txt`` share a stem and
+    carry the originating camera key, so the pair is unambiguously associated
+    (REQ-022). Returns the frame path on success, or None on failure (a failed
+    capture must never break the detection loop).
+    """
+    if img is None:
+        return None
+    try:
+        out_dir = os.path.join(capture_dir, subdir)
+        os.makedirs(out_dir, exist_ok=True)
+        # microsecond + box-origin stem keeps concurrent per-camera saves
+        # unique even within the same cycle.
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        safe_key = str(key).replace(os.sep, "_").replace(" ", "_")
+        stem = f"{safe_key}_{ts}"
+        jpg_path = os.path.join(out_dir, f"{stem}.jpg")
+        txt_path = os.path.join(out_dir, f"{stem}.txt")
+
+        if not cv2.imwrite(jpg_path, img):
+            logger.warning(
+                "[{}] stationary-capture: cv2.imwrite failed for {}".format(
+                    key, jpg_path
+                )
+            )
+            return None
+        h, w = img.shape[:2]
+        write_stationary_capture_annotation(txt_path, [bb], [cl], w, h)
+        logger.info(
+            "[{}] stationary-capture ({}): saved pre-label {} + .txt".format(
+                key, subdir, jpg_path
+            )
+        )
+        return jpg_path
+    except Exception as exc:  # never let a capture failure break detection
+        logger.warning(
+            "[{}] stationary-capture: save failed ({})".format(key, exc)
+        )
+        return None
+
+
+def _sweep_capture_dir(capture_dir, retention_days, key):
+    """Lazily delete captured .jpg/.txt pairs older than ``retention_days`` by
+    file mtime, scanning both capture subdirectories (REQ-022).
+
+    No background thread: this is called opportunistically from the capture
+    path, rate-limited by the caller to at most once per bounded interval. Any
+    error is swallowed so cleanup never breaks detection.
+    """
+    try:
+        if retention_days is None or retention_days <= 0:
+            return
+        cutoff = datetime.datetime.now().timestamp() - (
+            float(retention_days) * 86400.0
+        )
+        for subdir in _CAPTURE_SUBDIRS:
+            d = os.path.join(capture_dir, subdir)
+            if not os.path.isdir(d):
+                continue
+            for fname in os.listdir(d):
+                if not (fname.endswith(".jpg") or fname.endswith(".txt")):
+                    continue
+                fpath = os.path.join(d, fname)
+                try:
+                    if os.path.getmtime(fpath) < cutoff:
+                        os.remove(fpath)
+                except OSError:
+                    continue
+    except Exception as exc:
+        logger.warning(
+            "[{}] stationary-capture sweep failed ({})".format(key, exc)
+        )
+
+
 # @MX:ANCHOR: [AUTO] filter_stationary_objects -- the geometric suppression gate (REQ-008..REQ-015); call site in spacenorm_obj_detection.py detector_per_cam loop.
 # @MX:REASON: fan_in >= 3 -- called from the per-camera loop, exercised by the AC gate tests, and the sole public entry point of this stage.
 def filter_stationary_objects(
-    boxes, confs, clss, types, motionesses, store, args, key
+    boxes, confs, clss, types, motionesses, store, args, key, img=None
 ):
     """Geometric stationary-object suppression gate (SPEC-STATIONARY-GATE-001).
 
@@ -444,6 +620,15 @@ def filter_stationary_objects(
 
     When the enable flag is off, this is a pure pass-through: no bookkeeping,
     no suppression (mirrors the call-site guard so the two agree -- AC-007).
+
+    ``img`` (v0.2.0): when the capture layer is enabled
+    (``stationary_capture_enable``) AND a frame is supplied, near-stationary
+    (near-miss) and suppressed (filtered) detections are saved as YOLO
+    pre-labels for human review (REQ-017..022). The capture layer is a pure
+    observer: it never changes which boxes are suppressed, and it is fully
+    inert when its enable flag is unset or no frame is given (AC-018). The gate
+    itself computes zero pixel values; the capture layer merely writes whole
+    frames (image I/O, not a gating signal -- Out of Scope note in spec.md).
     """
     if not getattr(args, "stationary_gate_enable", False):
         return boxes, confs, clss, types, motionesses
@@ -452,6 +637,26 @@ def filter_stationary_objects(
     size_tol = float(args.stationary_size_tol)
     streak_threshold = int(args.stationary_streak_threshold)
     max_misses = int(args.stationary_max_misses)
+
+    # --- v0.2.0 capture layer config (independent of the gate enable flag) ---
+    capture_enabled = bool(getattr(args, "stationary_capture_enable", False))
+    capture_dir = None
+    near_miss_streak = None
+    retention_days = None
+    if capture_enabled and img is not None:
+        near_miss_fraction = float(
+            getattr(args, "stationary_capture_near_miss_fraction", 0.8)
+        )
+        # first streak at which a near-miss is captured; clamp to
+        # [1, streak_threshold] so a near-miss can fire at least once and
+        # never at or above the full suppression threshold itself.
+        near_miss_streak = max(
+            1, min(streak_threshold, ceil(near_miss_fraction * streak_threshold))
+        )
+        capture_dir = resolve_capture_dir(args)
+        retention_days = getattr(args, "stationary_capture_retention_days", 30)
+    else:
+        capture_enabled = False  # normalize: no frame -> treat as disabled
 
     n = len(boxes)
     detections = []
@@ -504,6 +709,10 @@ def filter_stationary_objects(
             tr.stationary_streak += 1          # REQ-009
         else:
             tr.stationary_streak = 0           # REQ-010 (matched but moved)
+            # REQ-019: a streak reset makes the track capturable afresh after
+            # it re-stabilises -- clear BOTH one-shot capture flags.
+            tr.near_miss_saved = False
+            tr.filtered_saved = False
         # refresh the track's geometry to the current observation
         tr.bbox = bb
         tr.centroid = c_new
@@ -523,6 +732,31 @@ def filter_stationary_objects(
                 )
             )
 
+        # --- v0.2.0 capture triggers (REQ-018/REQ-019) ---
+        # Two independent one-shot save triggers evaluated against the same
+        # per-track streak. Near-miss precedes filtered chronologically; both
+        # can fire across the track's lifetime, each at most once per streak
+        # episode. Capture never affects suppression above.
+        if capture_enabled:
+            if (
+                tr.stationary_streak >= streak_threshold
+                and not tr.filtered_saved
+            ):
+                _save_capture_prelabel(
+                    capture_dir, _CAPTURE_FILTERED_SUBDIR,
+                    key, img, bb, clss[det_i],
+                )
+                tr.filtered_saved = True
+            elif (
+                tr.stationary_streak >= near_miss_streak
+                and not tr.near_miss_saved
+            ):
+                _save_capture_prelabel(
+                    capture_dir, _CAPTURE_NEAR_MISS_SUBDIR,
+                    key, img, bb, clss[det_i],
+                )
+                tr.near_miss_saved = True
+
     # --- miss handling + eviction for tracks unmatched this cycle ---
     for tr in existing:
         if id(tr) in used_tracks:
@@ -532,6 +766,15 @@ def filter_stationary_objects(
         tr.miss_count += 1
         if tr.miss_count >= max_misses:       # REQ-013
             store.remove(tr)
+
+    # --- v0.2.0 lazy retention sweep (REQ-022) ---
+    # Opportunistic, rate-limited cleanup -- no background thread. Runs at most
+    # once per bounded interval per store, after the cycle's own saves.
+    if capture_enabled:
+        now_ts = datetime.datetime.now().timestamp()
+        if (now_ts - store._last_sweep_ts) >= _CAPTURE_SWEEP_MIN_INTERVAL_SEC:
+            store._last_sweep_ts = now_ts
+            _sweep_capture_dir(capture_dir, retention_days, key)
 
     # --- rebuild the five parallel lists, index-aligned (AC-015) ---
     out_boxes, out_confs, out_clss, out_types, out_motion = [], [], [], [], []
