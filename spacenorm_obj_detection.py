@@ -36,7 +36,7 @@ from .utils.cctv_camera import RTSP_Camera
 from .utils.visualization import BBoxVisualization
 from .utils.kakao_messaging import refreshToken, kakaoMsgSend
 
-from .utils.post_processing import remove_outside_ROI, select_car_related_results, filter_only_person, filter_small_objects, check_bb_on_background, draw_roi_overlay
+from .utils.post_processing import remove_outside_ROI, select_car_related_results, filter_only_person, filter_small_objects, check_bb_on_background, draw_roi_overlay, filter_stationary_objects, StationaryTrackStore
 from ultralytics.utils import SETTINGS
 SETTINGS.update({'sync': False})
 
@@ -318,6 +318,11 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3,3))
     fgbg = cv2.createBackgroundSubtractorMOG2()
 
+    # SPEC-STATIONARY-GATE-001: one per-camera geometric track store, created
+    # once here (same lifecycle as kernel/fgbg above) and reused every cycle --
+    # never recreated per cycle (REQ-003).
+    stationary_track_store = StationaryTrackStore()
+
     # FIXME: (2025.11.17) 아래의 값은 조명 변화에 의한 오인식을 완화하기 위한 테스트 값임.
     fgbg.setVarThreshold(50)
     fgbg.setDetectShadows(False)
@@ -468,6 +473,17 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
             tic_toc_check_bb = toc_check_bb - tic_check_bb
         else:
             types = [0]*len(boxes) # when we do not check background bb - ahnjw,2020.11.22
+            motionesses = [0.0]*len(boxes) # keep the 5-list contract aligned for the stationary gate below
+
+        # SPEC-STATIONARY-GATE-001: purely-geometric stationary-object
+        # suppression gate, invoked immediately after check_bb_on_background()
+        # returns (REQ-005). Enable-flag guarded (REQ-005/006); when disabled,
+        # detections pass through unchanged. The gate keeps all five parallel
+        # lists (boxes/confs/clss/types/motionesses) index-aligned (AC-015).
+        if args.stationary_gate_enable:
+            boxes, confs, clss, types, motionesses = filter_stationary_objects(
+                boxes, confs, clss, types, motionesses,
+                stationary_track_store, args, key)
 
         assert(cam.spacenorm_api) # following code is only valid when spacenorm_api is not None
 

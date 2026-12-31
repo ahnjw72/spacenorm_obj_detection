@@ -324,3 +324,223 @@ def check_bb_on_background(img, boxes, confs, clss, remove_member, args, kernel,
     #logger.info("END: check_bb_on_background()------------------------------\n")
 
     return new_boxes, new_confs, new_clss, types, motionesses
+
+
+# ---------------------------------------------------------------------------
+# SPEC-STATIONARY-GATE-001 — geometric stationary-object suppression gate.
+#
+# A runtime, purely-geometric post-processing gate that runs immediately AFTER
+# check_bb_on_background() in the per-camera detection loop. It suppresses a
+# detection box whose geometry (centroid + size) stays within tolerance across
+# a configured number of consecutive detection cycles. It uses ZERO pixel
+# values -- only bounding-box geometry -- so it is robust to the illumination
+# change and idle-hard-negative failure modes that defeat the MOG2 motioness
+# filter above. It is additive and independent of check_bb_on_background():
+# that function is untouched; this gate reads its 5-list output and filters it
+# further, keeping types/motionesses index-aligned with boxes/confs/clss.
+# ---------------------------------------------------------------------------
+
+# @MX:ANCHOR: [AUTO] StationaryTrack -- per-detection geometric track record (REQ-004); one per live detection, held by StationaryTrackStore.
+# @MX:REASON: fan_in >= 3 -- created/read by filter_stationary_objects, asserted by the AC-011..AC-015 tests, and referenced at the spacenorm_obj_detection.py call site.
+class StationaryTrack:
+    """One geometric track: a box the gate is watching across cycles (REQ-004)."""
+
+    __slots__ = ("bbox", "centroid", "size", "stationary_streak", "miss_count")
+
+    def __init__(self, bbox, centroid, size):
+        self.bbox = bbox                      # last matched xyxy box
+        self.centroid = centroid              # (cx, cy)
+        self.size = size                      # (w, h)
+        self.stationary_streak = 0            # consecutive in-tolerance cycles
+        self.miss_count = 0                   # consecutive unmatched cycles
+
+
+class StationaryTrackStore:
+    """Per-camera track store (REQ-003).
+
+    Instantiated once per detector thread (same lifecycle as the MOG2
+    ``kernel`` / ``fgbg`` objects) and reused every cycle -- NEVER recreated
+    per cycle. Holds exactly the set of tracks the gate is currently watching
+    for one camera.
+    """
+
+    __slots__ = ("_tracks",)
+
+    def __init__(self):
+        self._tracks = []
+
+    def tracks(self):
+        """Return the live tracks (test + introspection hook)."""
+        return list(self._tracks)
+
+    def add(self, track):
+        self._tracks.append(track)
+
+    def remove(self, track):
+        self._tracks.remove(track)
+
+
+def _centroid_of(bb):
+    return ((bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0)
+
+
+def _size_of(bb):
+    return (float(bb[2] - bb[0]), float(bb[3] - bb[1]))
+
+
+def _iou(a, b):
+    """Intersection-over-union of two xyxy boxes (tie-break only, REQ-008)."""
+    ax1, ay1, ax2, ay2 = a[0], a[1], a[2], a[3]
+    bx1, by1, bx2, by2 = b[0], b[1], b[2], b[3]
+    ix1 = max(ax1, bx1)
+    iy1 = max(ay1, by1)
+    ix2 = min(ax2, bx2)
+    iy2 = min(ay2, by2)
+    iw = max(0.0, ix2 - ix1)
+    ih = max(0.0, iy2 - iy1)
+    inter = iw * ih
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = area_a + area_b - inter
+    if union <= 0.0:
+        return 0.0
+    return inter / union
+
+
+def _within_pos_tol(c_old, c_new, pos_tol):
+    dx = c_new[0] - c_old[0]
+    dy = c_new[1] - c_old[1]
+    return (dx * dx + dy * dy) <= (pos_tol * pos_tol)
+
+
+def _within_size_tol(s_old, s_new, size_tol):
+    # fractional change in width and height; use the larger of the two so a
+    # change in either dimension counts. Guard a degenerate zero-size track.
+    def frac(old, new):
+        base = old if old > 1e-6 else 1e-6
+        return abs(new - base) / base
+
+    return max(frac(s_old[0], s_new[0]), frac(s_old[1], s_new[1])) <= size_tol
+
+
+# @MX:ANCHOR: [AUTO] filter_stationary_objects -- the geometric suppression gate (REQ-008..REQ-015); call site in spacenorm_obj_detection.py detector_per_cam loop.
+# @MX:REASON: fan_in >= 3 -- called from the per-camera loop, exercised by the AC gate tests, and the sole public entry point of this stage.
+def filter_stationary_objects(
+    boxes, confs, clss, types, motionesses, store, args, key
+):
+    """Geometric stationary-object suppression gate (SPEC-STATIONARY-GATE-001).
+
+    Greedy centroid/IoU match of current detections to existing tracks
+    (REQ-008), streak bookkeeping (REQ-009..REQ-012), track eviction at
+    ``stationary_max_misses`` (REQ-013), and suppression of boxes whose streak
+    reaches ``stationary_streak_threshold`` (REQ-014) with an auditable INFO
+    log on every suppression (REQ-015).
+
+    Contract: ``(boxes, confs, clss, types, motionesses)`` in,
+    ``(boxes, confs, clss, types, motionesses)`` out -- all five lists stay
+    equal-length and index-aligned, including after a suppression (REQ-014 /
+    AC-015). Uses only bbox geometry: centroid + size. No pixel values, no
+    fgmask, no background model (REQ-001).
+
+    When the enable flag is off, this is a pure pass-through: no bookkeeping,
+    no suppression (mirrors the call-site guard so the two agree -- AC-007).
+    """
+    if not getattr(args, "stationary_gate_enable", False):
+        return boxes, confs, clss, types, motionesses
+
+    pos_tol = float(args.stationary_pos_tol)
+    size_tol = float(args.stationary_size_tol)
+    streak_threshold = int(args.stationary_streak_threshold)
+    max_misses = int(args.stationary_max_misses)
+
+    n = len(boxes)
+    detections = []
+    for i in range(n):
+        bb = boxes[i]
+        detections.append((i, bb, _centroid_of(bb), _size_of(bb)))
+
+    existing = store.tracks()
+    matched_track = {}          # det_index -> StationaryTrack
+    used_tracks = set()         # id(track) of tracks already claimed this cycle
+
+    # --- greedy match: centroid-distance primary, IoU tie-break (REQ-008) ---
+    for det_i, bb, c_new, _s_new in detections:
+        best = None
+        best_dist = None
+        best_iou = None
+        for tr in existing:
+            if id(tr) in used_tracks:
+                continue
+            if not _within_pos_tol(tr.centroid, c_new, pos_tol):
+                continue
+            dx = c_new[0] - tr.centroid[0]
+            dy = c_new[1] - tr.centroid[1]
+            dist = dx * dx + dy * dy
+            iou = _iou(tr.bbox, bb)
+            if best is None or dist < best_dist or (
+                dist == best_dist and iou > best_iou
+            ):
+                best = tr
+                best_dist = dist
+                best_iou = iou
+        if best is not None:
+            matched_track[det_i] = best
+            used_tracks.add(id(best))
+
+    keep_mask = [True] * n
+
+    # --- per-detection state update + suppression decision ---
+    for det_i, bb, c_new, s_new in detections:
+        tr = matched_track.get(det_i)
+        if tr is None:
+            # REQ-011: unmatched detection -> new track at streak 0
+            store.add(StationaryTrack(bb, c_new, s_new))
+            continue
+
+        tr.miss_count = 0  # matched this cycle
+        if _within_pos_tol(tr.centroid, c_new, pos_tol) and _within_size_tol(
+            tr.size, s_new, size_tol
+        ):
+            tr.stationary_streak += 1          # REQ-009
+        else:
+            tr.stationary_streak = 0           # REQ-010 (matched but moved)
+        # refresh the track's geometry to the current observation
+        tr.bbox = bb
+        tr.centroid = c_new
+        tr.size = s_new
+
+        if tr.stationary_streak >= streak_threshold:
+            # REQ-014: suppress this detection's box/conf/class (+ its aligned
+            # type/motioness) from the reported output.
+            keep_mask[det_i] = False
+            # REQ-015 / AC-003: never silently drop -- log every suppression
+            # at INFO with the camera key and the gated box coordinates,
+            # mirroring check_bb_on_background()'s logger.info style.
+            logger.info(
+                "[{}] stationary-gate suppress: box={} "
+                "(stationary_streak={} >= threshold={})".format(
+                    key, bb, tr.stationary_streak, streak_threshold
+                )
+            )
+
+    # --- miss handling + eviction for tracks unmatched this cycle ---
+    for tr in existing:
+        if id(tr) in used_tracks:
+            continue
+        # REQ-012 / REQ-016: increment miss_count, do NOT reset streak on a
+        # transient unmatched (flicker) cycle.
+        tr.miss_count += 1
+        if tr.miss_count >= max_misses:       # REQ-013
+            store.remove(tr)
+
+    # --- rebuild the five parallel lists, index-aligned (AC-015) ---
+    out_boxes, out_confs, out_clss, out_types, out_motion = [], [], [], [], []
+    for i in range(n):
+        if keep_mask[i]:
+            out_boxes.append(boxes[i])
+            out_confs.append(confs[i])
+            out_clss.append(clss[i])
+            out_types.append(types[i])
+            out_motion.append(motionesses[i])
+
+    return out_boxes, out_confs, out_clss, out_types, out_motion
