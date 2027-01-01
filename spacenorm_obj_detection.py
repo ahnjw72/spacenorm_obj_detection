@@ -36,7 +36,7 @@ from .utils.cctv_camera import RTSP_Camera
 from .utils.visualization import BBoxVisualization
 from .utils.kakao_messaging import refreshToken, kakaoMsgSend
 
-from .utils.post_processing import remove_outside_ROI, select_car_related_results, filter_only_person, filter_small_objects, check_bb_on_background, draw_roi_overlay
+from .utils.post_processing import remove_outside_ROI, select_car_related_results, filter_only_person, filter_small_objects, check_bb_on_background, draw_roi_overlay, StationaryTrackStore, resolve_capture_dir, _CAPTURE_SUBDIRS
 from ultralytics.utils import SETTINGS
 SETTINGS.update({'sync': False})
 
@@ -85,6 +85,12 @@ latest_detection_result_lock = threading.Lock()
 # Set once in detector_YOLO_multithreaded(); read by the /snapshot/<camera>
 # route to draw bounding boxes the same way detector_per_cam() does.
 vis_global = None
+
+# Set once in detector_YOLO_multithreaded(); read ONLY by the read-only
+# stationary-audit viewer routes (SPEC-STATIONARY-GATE-001 v0.2.0) to resolve
+# the capture output directory via resolve_capture_dir(). The viewer never
+# mutates it (REQ-024).
+args_global = None
 
 lock_kakao_code = threading.Lock()
 
@@ -208,6 +214,175 @@ def dynamic_config_raw():
     return Response(f"<pre>{html.escape(body)}</pre>", mimetype='text/html')
 
 
+# ---------------------------------------------------------------------------
+# SPEC-STATIONARY-GATE-001 v0.2.0 — read-only stationary-audit web viewer.
+#
+# Two routes on this SAME Flask app (no second server/process):
+#   /stationary_audit                       -- listing of captured pre-labels
+#   /stationary_audit/view/<kind>/<name>    -- server-side annotated render
+#
+# The viewer is read-only with respect to the detection runtime, the track
+# stores, and the config (REQ-024 / AC-026): it only READS captured pre-label
+# frames + their paired YOLO .txt from the resolved capture directory and
+# draws the box server-side with the EXISTING BBoxVisualization.draw_bboxes().
+# No client-side JavaScript, no label editing, no write to anything. Matches
+# the existing /snapshot and /config routes' unauthenticated local trust
+# posture.
+# ---------------------------------------------------------------------------
+
+def _resolve_audit_dir():
+    """Resolve the capture output directory for the viewer (read-only).
+
+    Delegates to the same resolve_capture_dir() the capture layer uses
+    (env var SPACENORM_STATIONARY_GATE_AUDIT_DIR first, else the
+    stationary_gate_audit_dir config key), so the viewer and the writer agree
+    on the directory. Falls back to the env var / default when the flattened
+    args are not yet available (viewer hit before detection started).
+    """
+    if args_global is not None:
+        return resolve_capture_dir(args_global)
+    env_dir = os.environ.get("SPACENORM_STATIONARY_GATE_AUDIT_DIR", "")
+    return env_dir or "./logs/stationary_audit"
+
+
+@app.route("/stationary_audit")
+def stationary_audit_list():
+    """List captured near-miss / filtered pre-labels for human review (REQ-023).
+
+    Minimal HTML (no client-side JS), matching the /dynamic_config <pre> style.
+    Filtered and near-miss captures are listed under separate headings so a
+    reviewer can tell them apart, each linking to the server-side render route.
+    """
+    audit_dir = _resolve_audit_dir()
+    sections = []
+    total = 0
+    for kind in _CAPTURE_SUBDIRS:
+        sub = os.path.join(audit_dir, kind)
+        rows = []
+        if os.path.isdir(sub):
+            # pair by stem: list a row per .jpg that has a matching .txt
+            names = sorted(
+                f for f in os.listdir(sub) if f.endswith(".jpg")
+            )
+            for jpg in names:
+                stem = jpg[:-4]
+                has_txt = os.path.isfile(os.path.join(sub, f"{stem}.txt"))
+                safe = html.escape(jpg)
+                link = f"/stationary_audit/view/{html.escape(kind)}/{safe}"
+                raw_link = f"/stationary_audit/raw/{html.escape(kind)}/{safe}"
+                flag = "" if has_txt else "  (no annotation .txt)"
+                rows.append(
+                    f'  <a href="{link}">{safe}</a>'
+                    f'  [<a href="{raw_link}">raw</a>]{flag}'
+                )
+                total += 1
+        heading = f"[{kind}] ({len(rows)} pre-labels)"
+        body = "\n".join(rows) if rows else "  (none)"
+        sections.append(f"{heading}\n{body}")
+
+    header = (
+        f"stationary-audit pre-labels (read-only review) -- dir: "
+        f"{html.escape(audit_dir)}\n"
+        f"total: {total}\n"
+    )
+    pre_body = header + "\n" + "\n\n".join(sections)
+    return Response(f"<pre>{pre_body}</pre>", mimetype='text/html')
+
+
+@app.route("/stationary_audit/view/<kind>/<path:name>")
+def stationary_audit_view(kind, name):
+    """Render a captured pre-label frame with its YOLO box drawn server-side
+    (REQ-023), returned as image/jpeg exactly like /snapshot.
+
+    Reads the raw .jpg + paired .txt, converts the YOLO-normalized boxes back
+    to pixel xyxy, and draws them with the EXISTING BBoxVisualization using the
+    REAL class labels from the annotation. Read-only: no write, no runtime or
+    config mutation (REQ-024 / AC-026).
+    """
+    if kind not in _CAPTURE_SUBDIRS:
+        return Response(f"unknown capture kind: {kind}", status=404)
+    # basename-only guard against path traversal (read-only route, but keep the
+    # file access confined to the capture subdirectory).
+    base = os.path.basename(name)
+    if not base.endswith(".jpg"):
+        return Response("not a pre-label frame", status=404)
+
+    audit_dir = _resolve_audit_dir()
+    sub = os.path.join(audit_dir, kind)
+    jpg_path = os.path.join(sub, base)
+    if not os.path.isfile(jpg_path):
+        return Response(f"pre-label not found: {kind}/{base}", status=404)
+
+    img = cv2.imread(jpg_path)
+    if img is None:
+        return Response("failed to read pre-label frame", status=500)
+
+    h, w = img.shape[:2]
+    txt_path = os.path.join(sub, f"{base[:-4]}.txt")
+    boxes, confs, clss, types, motionesses = [], [], [], [], []
+    if os.path.isfile(txt_path):
+        with open(txt_path, "r") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) != 5:
+                    continue
+                try:
+                    cl = int(float(parts[0]))
+                    cx, cy, bw, bh = (float(p) for p in parts[1:])
+                except ValueError:
+                    continue
+                x1 = int((cx - bw / 2.0) * w)
+                y1 = int((cy - bh / 2.0) * h)
+                x2 = int((cx + bw / 2.0) * w)
+                y2 = int((cy + bh / 2.0) * h)
+                boxes.append([x1, y1, x2, y2])
+                confs.append(1.0)          # pre-label: no stored score
+                clss.append(cl)            # REAL detected class id
+                types.append(0)            # normal-object color in draw_bboxes
+                motionesses.append(-1)
+
+    if boxes and vis_global is not None:
+        img = vis_global.draw_bboxes(img, boxes, confs, clss, types, motionesses)
+
+    ok, encoded = cv2.imencode('.jpg', img)
+    if not ok:
+        return Response("failed to encode pre-label render", status=500)
+    return Response(encoded.tobytes(), mimetype='image/jpeg')
+
+
+@app.route("/stationary_audit/raw/<kind>/<path:name>")
+def stationary_audit_raw(kind, name):
+    """Serve a captured pre-label frame UNMODIFIED (no boxes drawn).
+
+    Unlike /stationary_audit/view/... which decodes the frame and draws the
+    YOLO boxes server-side, this route returns the raw .jpg bytes exactly as
+    they were saved to the capture directory -- byte-for-byte fidelity to the
+    file on disk, with no cv2 decode/re-encode round-trip. Lets a reviewer
+    download the original capture without any annotation overlay.
+
+    Same kind validation, basename path-traversal guard, and existence check
+    as the /view route. Read-only (REQ-024 / AC-026): no write, no runtime or
+    config mutation.
+    """
+    if kind not in _CAPTURE_SUBDIRS:
+        return Response(f"unknown capture kind: {kind}", status=404)
+    # basename-only guard against path traversal (read-only route, but keep the
+    # file access confined to the capture subdirectory).
+    base = os.path.basename(name)
+    if not base.endswith(".jpg"):
+        return Response("not a pre-label frame", status=404)
+
+    audit_dir = _resolve_audit_dir()
+    sub = os.path.join(audit_dir, kind)
+    jpg_path = os.path.join(sub, base)
+    if not os.path.isfile(jpg_path):
+        return Response(f"pre-label not found: {kind}/{base}", status=404)
+
+    with open(jpg_path, "rb") as f:
+        raw_bytes = f.read()
+    return Response(raw_bytes, mimetype='image/jpeg')
+
+
 PKG_NAME = Path(__file__).parent.name
 
 WINDOW_NAME = 'TrtYOLODemo' 
@@ -317,6 +492,11 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
 
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3,3))
     fgbg = cv2.createBackgroundSubtractorMOG2()
+
+    # SPEC-STATIONARY-GATE-001: one per-camera geometric track store, created
+    # once here (same lifecycle as kernel/fgbg above) and reused every cycle --
+    # never recreated per cycle (REQ-003).
+    stationary_track_store = StationaryTrackStore()
 
     # FIXME: (2025.11.17) 아래의 값은 조명 변화에 의한 오인식을 완화하기 위한 테스트 값임.
     fgbg.setVarThreshold(50)
@@ -462,12 +642,26 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
             else:
                 remove_member = False
             # remove or mark all bb's type in types list that is on the (assumed) background - ahnjw
+            #
+            # SPEC-STATIONARY-GATE-001 v0.3.0: the geometric stationary-object
+            # suppression is now MERGED INTO check_bb_on_background()'s per-box
+            # loop (REQ-005) -- the per-camera track store is passed in so the
+            # function consults it inline and OR's the geometric-stationary
+            # signal into its background-candidate decision before routing
+            # through its EXISTING confidence ladder (REQ-025). The formerly
+            # separate filter_stationary_objects() post-return call is RETIRED.
+            # The enable-flag guard (REQ-005/006) and the capture layer live
+            # INSIDE check_bb_on_background(); all five parallel lists stay
+            # index-aligned (AC-015).
             tic_check_bb = time.time()
-            boxes, confs, clss, types, motionesses = check_bb_on_background(img, boxes, confs, clss, remove_member, args, kernel, fgbg)
+            boxes, confs, clss, types, motionesses = check_bb_on_background(
+                img, boxes, confs, clss, remove_member, args, kernel, fgbg,
+                store=stationary_track_store)
             toc_check_bb = time.time()
             tic_toc_check_bb = toc_check_bb - tic_check_bb
         else:
             types = [0]*len(boxes) # when we do not check background bb - ahnjw,2020.11.22
+            motionesses = [0.0]*len(boxes) # keep the 5-list contract aligned
 
         assert(cam.spacenorm_api) # following code is only valid when spacenorm_api is not None
 
@@ -1008,6 +1202,8 @@ def detector_YOLO_multithreaded(args):
     vis = BBoxVisualization(cls_dict)
     global vis_global
     vis_global = vis
+    global args_global
+    args_global = args  # read-only use by the stationary-audit viewer routes
 
     with open(os.path.join(args.log_dir, "traceback.log"), "w") as error_log:
         try:
