@@ -210,20 +210,20 @@ def filter_small_objects(key, boxes, confs, clss, min_ratio_in_percent, img_shap
                
     return new_boxes, new_confs, new_clss
 
-def check_bb_on_background(img, boxes, confs, clss, remove_member, args, kernel, fgbg):
+def check_bb_on_background(img, boxes, confs, clss, remove_member, args, kernel, fgbg, store=None):
     fgmask = fgbg.apply(img)
     fgmask = cv2.morphologyEx(fgmask, cv2.MORPH_OPEN, kernel)
     #cv2.imshow('fgmask', fgmask)
 
-    CONF_THRESH1_BACKGROUND = args.conf_thresh1_background 
-    CONF_THRESH2_BACKGROUND = args.conf_thresh2_background 
+    CONF_THRESH1_BACKGROUND = args.conf_thresh1_background
+    CONF_THRESH2_BACKGROUND = args.conf_thresh2_background
     # check the order of threshold values
     thresholds = [CONF_THRESH1_BACKGROUND, CONF_THRESH2_BACKGROUND]
     assert(sorted(thresholds) == thresholds)
 
     BACKGROUND_THRESH1 = args.background_thresh1
-    BACKGROUND_THRESH2 = args.background_thresh2 
-    BACKGROUND_THRESH3 = args.background_thresh3 
+    BACKGROUND_THRESH2 = args.background_thresh2
+    BACKGROUND_THRESH3 = args.background_thresh3
     # check the order of threshold values
     thresholds = [BACKGROUND_THRESH3, BACKGROUND_THRESH2, BACKGROUND_THRESH1]
     assert(sorted(thresholds) == thresholds)
@@ -232,12 +232,26 @@ def check_bb_on_background(img, boxes, confs, clss, remove_member, args, kernel,
 
     #logger.info("START: check_bb_on_background()------------------------------")
 
+    # --- SPEC-STATIONARY-GATE-001 v0.3.0 merged geometric consultation ---
+    # The geometric stationary bookkeeping (formerly the separate
+    # filter_stationary_objects() gate) is now MERGED INTO this per-box loop
+    # (REQ-005). _stationary_consult() runs the greedy match / streak / miss /
+    # evict state machine (REQ-008..013) using ONLY bbox geometry (centroid +
+    # size -- no pixel values, REQ-001), returns per-box flags, and handles the
+    # v0.2.0 capture layer (REQ-017..022). It is fully inert (returns "no box is
+    # stationary") when the gate is disabled or no store is supplied, so the
+    # motioness/MOG2 path below is byte-identical in behaviour in that case
+    # (REQ-006, AC-007/AC-008). See _stationary_consult() for the full contract.
+    stationary_flags, stationary_tracks = _stationary_consult(
+        boxes, clss, store, args, key, img, confs
+    )
+
     new_boxes = []
     new_confs = []
     new_clss = []
     types = [] # 1 or 2 or 3 means background, -1 or -2 means static person, otherwise (0) normal person
     motionesses = []
-    for bb, cf, cl in zip(boxes, confs, clss):
+    for idx, (bb, cf, cl) in enumerate(zip(boxes, confs, clss)):
         # x_min, y_min, x_max, y_max = int(bb[0]), int(bb[1]), int(bb[2]), int(bb[3])
         x_min, y_min, x_max, y_max = bb[0], bb[1], bb[2], bb[3]
         # print(f"x_min = {x_min}, y_min = {y_min}, x_max = {x_max}, y_max = {y_max}")
@@ -251,6 +265,45 @@ def check_bb_on_background(img, boxes, confs, clss, remove_member, args, kernel,
         #print("background = {}, cf = {}".format(sum_ROI[0]/ROI.size, cf))
         # logger.info("[{}] motioness = {}, cf = {}".format(key,sum_ROI[0]/ROI.size, cf))
         logger.info(f"[{key}] motioness = {motioness:.2f}, cf = {cf:.2f}")
+
+        # REQ-025 field-bug fix: OR the geometric-stationary signal into the
+        # background-candidate determination. A box whose stationary_streak has
+        # reached the threshold is routed through the EXISTING confidence ladder
+        # (the same args.conf_thresh1_background type -1 branch used for the
+        # low-motioness path), so a geometrically-stationary HIGH-confidence box
+        # is KEPT as type -1 via the inherited-confidence override, while a
+        # stationary box below the override is suppressed (and logged, REQ-015).
+        # No new confidence-threshold config key; the compensation is inherited
+        # by reuse of this ladder, NOT reimplemented (REQ-001, AC-008).
+        is_stationary = stationary_flags[idx]
+        if is_stationary and (motioness >= BACKGROUND_THRESH3):
+            # The box is geometrically stationary. Route it through the existing
+            # primary confidence ladder (CONF_THRESH1_BACKGROUND / type 1 / -1),
+            # regardless of which motioness branch it would otherwise take, so
+            # the stationary signal OR's into the background-candidate decision
+            # (REQ-014, REQ-025). A box already classified type-3 background by
+            # motioness (motioness < BACKGROUND_THRESH3) is left on its existing
+            # path -- it is already suppressed/kept by the motioness ladder and
+            # needs no geometric override.
+            if cf < CONF_THRESH1_BACKGROUND:
+                logger.info(f"[{key}] Type 1 (stationary): background")
+                # REQ-015 / AC-003: never silently drop a geometrically-stationary
+                # detection -- log every suppression at INFO with the camera key
+                # and the gated box coordinates, mirroring the type-logging style.
+                logger.info(
+                    "[{}] stationary-gate suppress: box={} (stationary_streak>=threshold, conf={} < {})".format(
+                        key, bb, cf, CONF_THRESH1_BACKGROUND
+                    )
+                )
+            else:
+                logger.info("[{}] Type -1 (stationary): keep a geometrically-stationary bb since its confidence = {} (>= {})".format(key, cf, CONF_THRESH1_BACKGROUND))
+                new_boxes.append(bb)
+                new_confs.append(cf)
+                new_clss.append(cl)
+                types.append(-1) # kept as static person via the inherited-confidence override
+                motionesses.append(motioness)
+            continue
+
         if (motioness < BACKGROUND_THRESH3): # this ROI is background
             logger.info(f"[{key}] Type 3: background")
             if remove_member == False:
@@ -306,7 +359,7 @@ def check_bb_on_background(img, boxes, confs, clss, remove_member, args, kernel,
                     # print("background type 1(conf = {})--{}".format(cf, bb))
                     logger.info("[{}] background type 1(conf = {})--{}".format(key, cf, bb))
                     new_boxes.append(bb)
-                    new_confs.append(cf) # mark a bb as pseudo background 
+                    new_confs.append(cf) # mark a bb as pseudo background
                     new_clss.append(cl)
                     types.append(1) # mark a bb as background type 1
                     motionesses.append(motioness)
@@ -328,21 +381,28 @@ def check_bb_on_background(img, boxes, confs, clss, remove_member, args, kernel,
 
 
 # ---------------------------------------------------------------------------
-# SPEC-STATIONARY-GATE-001 — geometric stationary-object suppression gate.
+# SPEC-STATIONARY-GATE-001 — geometric stationary-object suppression (MERGED).
 #
-# A runtime, purely-geometric post-processing gate that runs immediately AFTER
-# check_bb_on_background() in the per-camera detection loop. It suppresses a
-# detection box whose geometry (centroid + size) stays within tolerance across
-# a configured number of consecutive detection cycles. It uses ZERO pixel
-# values -- only bounding-box geometry -- so it is robust to the illumination
-# change and idle-hard-negative failure modes that defeat the MOG2 motioness
-# filter above. It is additive and independent of check_bb_on_background():
-# that function is untouched; this gate reads its 5-list output and filters it
-# further, keeping types/motionesses index-aligned with boxes/confs/clss.
+# A runtime, purely-geometric stationary signal MERGED INTO the per-box loop of
+# check_bb_on_background() (v0.3.0). For each candidate box, _stationary_consult()
+# runs a track state machine that raises a geometric-stationary signal when the
+# box's geometry (centroid + size) stays within tolerance across a configured
+# number of consecutive detection cycles. It uses ZERO pixel values -- only
+# bounding-box geometry -- so it is robust to the illumination-change and
+# idle-hard-negative failure modes that defeat the MOG2 motioness filter above.
+#
+# The signal is OR'd into check_bb_on_background()'s background-candidate
+# determination and routed through its EXISTING confidence ladder (REQ-025): a
+# geometrically-stationary HIGH-confidence box is KEPT via the inherited
+# type -1 override, while a stationary box below the override is suppressed.
+# The formerly-separate filter_stationary_objects() gate is RETIRED -- its track
+# bookkeeping is absorbed into _stationary_consult(). The motioness/MOG2 path of
+# check_bb_on_background() is unchanged in behaviour; only the OR-consultation is
+# added alongside it.
 # ---------------------------------------------------------------------------
 
 # @MX:ANCHOR: [AUTO] StationaryTrack -- per-detection geometric track record (REQ-004); one per live detection, held by StationaryTrackStore.
-# @MX:REASON: fan_in >= 3 -- created/read by filter_stationary_objects, asserted by the AC-011..AC-015 tests, and referenced at the spacenorm_obj_detection.py call site.
+# @MX:REASON: fan_in >= 3 -- created/read by _stationary_consult, asserted by the AC-011..AC-015 tests, and referenced at the spacenorm_obj_detection.py call site.
 class StationaryTrack:
     """One geometric track: a box the gate is watching across cycles (REQ-004).
 
@@ -520,7 +580,7 @@ def write_stationary_capture_annotation(
             )
 
 
-def _save_capture_prelabel(capture_dir, subdir, key, img, bb, cl):
+def _save_capture_prelabel(capture_dir, subdir, key, img, bb, cl, outcome=None):
     """Save one pre-label: the raw frame (NO boxes drawn) + its paired YOLO
     annotation, under ``<capture_dir>/<subdir>/`` (REQ-021/REQ-022).
 
@@ -530,6 +590,16 @@ def _save_capture_prelabel(capture_dir, subdir, key, img, bb, cl):
     carry the originating camera key, so the pair is unambiguously associated
     (REQ-022). Returns the frame path on success, or None on failure (a failed
     capture must never break the detection loop).
+
+    ``outcome`` (v0.3.0, REQ-022 additive reword): for a ``filtered`` capture,
+    the confidence ladder's final decision -- ``"removed"`` (suppressed) or
+    ``"kept"`` (KEPT via the inherited-confidence override) -- is appended to
+    the shared stem (``<key>_<ts>_removed``), so a reviewer distinguishes the
+    two outcomes from the filename alone without opening the annotation. The
+    YOLO ``.txt`` label field stays the REAL detected class id regardless of the
+    suffix (the outcome lives in the filename only). ``near_miss`` captures pass
+    ``outcome=None`` (no suffix -- the streak has not reached the suppression
+    threshold, so there is no outcome to record).
     """
     if img is None:
         return None
@@ -541,6 +611,10 @@ def _save_capture_prelabel(capture_dir, subdir, key, img, bb, cl):
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         safe_key = str(key).replace(os.sep, "_").replace(" ", "_")
         stem = f"{safe_key}_{ts}"
+        if outcome:
+            # REQ-022 v0.3.0 reword: filename carries the confidence-ladder
+            # outcome (removed / kept). Filename only -- never the label field.
+            stem = f"{stem}_{outcome}"
         jpg_path = os.path.join(out_dir, f"{stem}.jpg")
         txt_path = os.path.join(out_dir, f"{stem}.txt")
 
@@ -599,39 +673,54 @@ def _sweep_capture_dir(capture_dir, retention_days, key):
         )
 
 
-# @MX:ANCHOR: [AUTO] filter_stationary_objects -- the geometric suppression gate (REQ-008..REQ-015); call site in spacenorm_obj_detection.py detector_per_cam loop.
-# @MX:REASON: fan_in >= 3 -- called from the per-camera loop, exercised by the AC gate tests, and the sole public entry point of this stage.
-def filter_stationary_objects(
-    boxes, confs, clss, types, motionesses, store, args, key, img=None
-):
-    """Geometric stationary-object suppression gate (SPEC-STATIONARY-GATE-001).
+# @MX:ANCHOR: [AUTO] _stationary_consult -- the geometric stationary-signal state machine (REQ-008..REQ-013), MERGED into check_bb_on_background()'s per-box loop (v0.3.0).
+# @MX:REASON: fan_in >= 3 -- called from check_bb_on_background(), exercised by the AC-002..006/011..015 gate tests, and the sole per-cycle geometric-bookkeeping entry point (filter_stationary_objects() retired).
+def _stationary_consult(boxes, clss, store, args, key, img=None, confs=None):
+    """Per-cycle geometric stationary-signal consultation (SPEC-STATIONARY-GATE-001 v0.3.0).
 
-    Greedy centroid/IoU match of current detections to existing tracks
-    (REQ-008), streak bookkeeping (REQ-009..REQ-012), track eviction at
-    ``stationary_max_misses`` (REQ-013), and suppression of boxes whose streak
-    reaches ``stationary_streak_threshold`` (REQ-014) with an auditable INFO
-    log on every suppression (REQ-015).
+    This is the geometric track bookkeeping formerly carried by the separate
+    ``filter_stationary_objects()`` gate, now MERGED into
+    ``check_bb_on_background()``'s per-box loop (REQ-005). It runs the greedy
+    centroid/IoU match of current detections to existing tracks (REQ-008),
+    streak bookkeeping (REQ-009..REQ-012), and track eviction at
+    ``stationary_max_misses`` (REQ-013), using ONLY bbox geometry (centroid +
+    size -- no pixel values, no fgmask, no background model; REQ-001).
 
-    Contract: ``(boxes, confs, clss, types, motionesses)`` in,
-    ``(boxes, confs, clss, types, motionesses)`` out -- all five lists stay
-    equal-length and index-aligned, including after a suppression (REQ-014 /
-    AC-015). Uses only bbox geometry: centroid + size. No pixel values, no
-    fgmask, no background model (REQ-001).
+    It returns ``(stationary_flags, matched_tracks)`` -- one entry per input
+    box, index-aligned with ``boxes``:
 
-    When the enable flag is off, this is a pure pass-through: no bookkeeping,
-    no suppression (mirrors the call-site guard so the two agree -- AC-007).
+    - ``stationary_flags[i]`` is True iff box ``i`` matched a track whose
+      ``stationary_streak`` has reached ``stationary_streak_threshold`` this
+      cycle (REQ-014). ``check_bb_on_background()`` OR's this flag into its
+      background-candidate decision and routes the result through its EXISTING
+      confidence ladder (REQ-025). This helper does NOT itself suppress or keep
+      any box -- the confidence-ladder decision lives in the caller, so the
+      geometry and the confidence-compensation stay cleanly separated.
+    - ``matched_tracks[i]`` is the ``StationaryTrack`` box ``i`` matched (or
+      None for a freshly-created track), for the caller's use if needed.
 
-    ``img`` (v0.2.0): when the capture layer is enabled
+    When the gate enable flag is off OR no store is supplied, this is a pure
+    no-op: it creates no tracks, touches no state, and returns "no box is
+    stationary" for every box, so the caller's motioness/MOG2 path behaves
+    byte-identically to the pre-SPEC code (REQ-006, AC-007/AC-008).
+
+    ``img`` / ``confs`` (v0.2.0 + v0.3.0): when the capture layer is enabled
     (``stationary_capture_enable``) AND a frame is supplied, near-stationary
-    (near-miss) and suppressed (filtered) detections are saved as YOLO
-    pre-labels for human review (REQ-017..022). The capture layer is a pure
-    observer: it never changes which boxes are suppressed, and it is fully
-    inert when its enable flag is unset or no frame is given (AC-018). The gate
-    itself computes zero pixel values; the capture layer merely writes whole
-    frames (image I/O, not a gating signal -- Out of Scope note in spec.md).
+    (near-miss) and suppressed-threshold (filtered) detections are saved as YOLO
+    pre-labels for human review (REQ-017..022). The filtered filename carries
+    the confidence-ladder outcome suffix (removed / kept) derived from ``confs``
+    and the EXISTING ``conf_thresh1_background`` threshold (REQ-022 v0.3.0
+    reword). The capture layer is a pure observer: it never changes which boxes
+    are stationary, and is fully inert when disabled or no frame is given
+    (AC-018). The gate computes zero pixel values; the capture layer merely
+    writes whole frames (image I/O, not a gating signal).
     """
-    if not getattr(args, "stationary_gate_enable", False):
-        return boxes, confs, clss, types, motionesses
+    n = len(boxes)
+    no_flags = [False] * n
+    no_tracks = [None] * n
+
+    if store is None or not getattr(args, "stationary_gate_enable", False):
+        return no_flags, no_tracks
 
     pos_tol = float(args.stationary_pos_tol)
     size_tol = float(args.stationary_size_tol)
@@ -643,6 +732,7 @@ def filter_stationary_objects(
     capture_dir = None
     near_miss_streak = None
     retention_days = None
+    conf_thresh1 = float(getattr(args, "conf_thresh1_background", 0.0))
     if capture_enabled and img is not None:
         near_miss_fraction = float(
             getattr(args, "stationary_capture_near_miss_fraction", 0.8)
@@ -658,7 +748,6 @@ def filter_stationary_objects(
     else:
         capture_enabled = False  # normalize: no frame -> treat as disabled
 
-    n = len(boxes)
     detections = []
     for i in range(n):
         bb = boxes[i]
@@ -692,9 +781,10 @@ def filter_stationary_objects(
             matched_track[det_i] = best
             used_tracks.add(id(best))
 
-    keep_mask = [True] * n
+    stationary_flags = [False] * n
+    matched_out = [None] * n
 
-    # --- per-detection state update + suppression decision ---
+    # --- per-detection state update + stationary-signal determination ---
     for det_i, bb, c_new, s_new in detections:
         tr = matched_track.get(det_i)
         if tr is None:
@@ -702,6 +792,7 @@ def filter_stationary_objects(
             store.add(StationaryTrack(bb, c_new, s_new))
             continue
 
+        matched_out[det_i] = tr
         tr.miss_count = 0  # matched this cycle
         if _within_pos_tol(tr.centroid, c_new, pos_tol) and _within_size_tol(
             tr.size, s_new, size_tol
@@ -719,38 +810,46 @@ def filter_stationary_objects(
         tr.size = s_new
 
         if tr.stationary_streak >= streak_threshold:
-            # REQ-014: suppress this detection's box/conf/class (+ its aligned
-            # type/motioness) from the reported output.
-            keep_mask[det_i] = False
-            # REQ-015 / AC-003: never silently drop -- log every suppression
-            # at INFO with the camera key and the gated box coordinates,
-            # mirroring check_bb_on_background()'s logger.info style.
-            logger.info(
-                "[{}] stationary-gate suppress: box={} "
-                "(stationary_streak={} >= threshold={})".format(
-                    key, bb, tr.stationary_streak, streak_threshold
-                )
-            )
+            # REQ-014: raise the geometric-stationary signal for this box. The
+            # final suppress-vs-keep decision is the caller's -- it OR's this
+            # flag into its background-candidate determination and routes it
+            # through the EXISTING confidence ladder (REQ-025). This helper does
+            # NOT drop the box; it only reports the signal.
+            stationary_flags[det_i] = True
 
         # --- v0.2.0 capture triggers (REQ-018/REQ-019) ---
         # Two independent one-shot save triggers evaluated against the same
         # per-track streak. Near-miss precedes filtered chronologically; both
         # can fire across the track's lifetime, each at most once per streak
-        # episode. Capture never affects suppression above.
+        # episode. Capture never affects the stationary signal above.
         if capture_enabled:
             if (
                 tr.stationary_streak >= streak_threshold
                 and not tr.filtered_saved
             ):
+                # REQ-022 v0.3.0: record the confidence-ladder outcome in the
+                # filtered filename. The outcome mirrors check_bb_on_background()'s
+                # decision for a stationary box: KEPT ("kept") when its confidence
+                # clears the EXISTING override threshold, else suppressed
+                # ("removed"). The YOLO .txt label stays the real class id.
+                cf = confs[det_i] if confs is not None else None
+                if cf is None:
+                    outcome = None
+                elif float(cf) < conf_thresh1:
+                    outcome = "removed"
+                else:
+                    outcome = "kept"
                 _save_capture_prelabel(
                     capture_dir, _CAPTURE_FILTERED_SUBDIR,
-                    key, img, bb, clss[det_i],
+                    key, img, bb, clss[det_i], outcome=outcome,
                 )
                 tr.filtered_saved = True
             elif (
                 tr.stationary_streak >= near_miss_streak
                 and not tr.near_miss_saved
             ):
+                # near-miss: no outcome suffix -- the streak has not reached the
+                # suppression threshold, so there is no outcome to record.
                 _save_capture_prelabel(
                     capture_dir, _CAPTURE_NEAR_MISS_SUBDIR,
                     key, img, bb, clss[det_i],
@@ -776,14 +875,4 @@ def filter_stationary_objects(
             store._last_sweep_ts = now_ts
             _sweep_capture_dir(capture_dir, retention_days, key)
 
-    # --- rebuild the five parallel lists, index-aligned (AC-015) ---
-    out_boxes, out_confs, out_clss, out_types, out_motion = [], [], [], [], []
-    for i in range(n):
-        if keep_mask[i]:
-            out_boxes.append(boxes[i])
-            out_confs.append(confs[i])
-            out_clss.append(clss[i])
-            out_types.append(types[i])
-            out_motion.append(motionesses[i])
-
-    return out_boxes, out_confs, out_clss, out_types, out_motion
+    return stationary_flags, matched_out

@@ -36,7 +36,7 @@ from .utils.cctv_camera import RTSP_Camera
 from .utils.visualization import BBoxVisualization
 from .utils.kakao_messaging import refreshToken, kakaoMsgSend
 
-from .utils.post_processing import remove_outside_ROI, select_car_related_results, filter_only_person, filter_small_objects, check_bb_on_background, draw_roi_overlay, filter_stationary_objects, StationaryTrackStore, resolve_capture_dir, _CAPTURE_SUBDIRS
+from .utils.post_processing import remove_outside_ROI, select_car_related_results, filter_only_person, filter_small_objects, check_bb_on_background, draw_roi_overlay, StationaryTrackStore, resolve_capture_dir, _CAPTURE_SUBDIRS
 from ultralytics.utils import SETTINGS
 SETTINGS.update({'sync': False})
 
@@ -605,23 +605,26 @@ def detector_per_cam(cam, key, model, imgsz, args, vis, yolo_lock, detect_csv_wr
             else:
                 remove_member = False
             # remove or mark all bb's type in types list that is on the (assumed) background - ahnjw
+            #
+            # SPEC-STATIONARY-GATE-001 v0.3.0: the geometric stationary-object
+            # suppression is now MERGED INTO check_bb_on_background()'s per-box
+            # loop (REQ-005) -- the per-camera track store is passed in so the
+            # function consults it inline and OR's the geometric-stationary
+            # signal into its background-candidate decision before routing
+            # through its EXISTING confidence ladder (REQ-025). The formerly
+            # separate filter_stationary_objects() post-return call is RETIRED.
+            # The enable-flag guard (REQ-005/006) and the capture layer live
+            # INSIDE check_bb_on_background(); all five parallel lists stay
+            # index-aligned (AC-015).
             tic_check_bb = time.time()
-            boxes, confs, clss, types, motionesses = check_bb_on_background(img, boxes, confs, clss, remove_member, args, kernel, fgbg)
+            boxes, confs, clss, types, motionesses = check_bb_on_background(
+                img, boxes, confs, clss, remove_member, args, kernel, fgbg,
+                store=stationary_track_store)
             toc_check_bb = time.time()
             tic_toc_check_bb = toc_check_bb - tic_check_bb
         else:
             types = [0]*len(boxes) # when we do not check background bb - ahnjw,2020.11.22
-            motionesses = [0.0]*len(boxes) # keep the 5-list contract aligned for the stationary gate below
-
-        # SPEC-STATIONARY-GATE-001: purely-geometric stationary-object
-        # suppression gate, invoked immediately after check_bb_on_background()
-        # returns (REQ-005). Enable-flag guarded (REQ-005/006); when disabled,
-        # detections pass through unchanged. The gate keeps all five parallel
-        # lists (boxes/confs/clss/types/motionesses) index-aligned (AC-015).
-        if args.stationary_gate_enable:
-            boxes, confs, clss, types, motionesses = filter_stationary_objects(
-                boxes, confs, clss, types, motionesses,
-                stationary_track_store, args, key, img=img)
+            motionesses = [0.0]*len(boxes) # keep the 5-list contract aligned
 
         assert(cam.spacenorm_api) # following code is only valid when spacenorm_api is not None
 
