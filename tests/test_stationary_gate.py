@@ -845,3 +845,128 @@ def test_ac026_viewer_read_only_wrt_runtime_and_config():
         assert banned not in viewer, f"viewer must not perform: {banned}"
     assert 'open(txt_path, "r")' in viewer, "annotation .txt is opened read-only"
     assert "cv2.imread(" in viewer and "os.listdir(" in viewer
+
+
+# --- raw-image download route (small additive fix, outside the REQ/AC set) ---
+#
+# A third viewer route /stationary_audit/raw/<kind>/<name> serves the captured
+# .jpg UNMODIFIED (no boxes drawn), for downloading the original capture. The
+# properties tested behaviorally below: (a) byte-for-byte fidelity to the file
+# on disk (no cv2 decode/re-encode), (b) the raw output differs from the
+# rendered /view output for the same capture (boxes present in one, absent in
+# the other), (c) invalid `kind` is rejected the same 404 way as /view.
+
+
+def _load_viewer_routes():
+    """Exec the ACTUAL viewer route bodies from spacenorm_obj_detection.py into
+    an isolated Flask app, stubbing only the heavy package-level dependencies
+    (args_global / vis_global / _resolve_audit_dir). This runs the real route
+    code -- not a copy -- so the byte-fidelity and raw-vs-rendered assertions
+    below exercise the shipped logic, sidestepping the package's import-time
+    side effects (which is why the other tests source-inspect instead)."""
+    import ast
+    import cv2
+    from flask import Flask, Response
+
+    with open(_DETECTION_PATH) as f:
+        src = f.read()
+    tree = ast.parse(src)
+    wanted = {"stationary_audit_view", "stationary_audit_raw"}
+    funcs = [
+        n for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name in wanted
+    ]
+    assert {f.name for f in funcs} == wanted, "both viewer route funcs must exist"
+    # strip the @app.route decorators -- we register them on our own app
+    for f in funcs:
+        f.decorator_list = []
+
+    app = Flask(__name__)
+    ns = {
+        "os": os,
+        "html": __import__("html"),
+        "cv2": cv2,
+        "Response": Response,
+        "_CAPTURE_SUBDIRS": pp._CAPTURE_SUBDIRS,
+    }
+    mod = ast.Module(body=funcs, type_ignores=[])
+    exec(compile(mod, _DETECTION_PATH, "exec"), ns)  # noqa: S102 (test-only, trusted src)
+    return app, ns
+
+
+@capture_required
+def test_raw_route_source_serves_unmodified_bytes():
+    """Source-inspection: the raw route exists, is read-only, and serves the
+    file bytes directly (open(..., 'rb').read()) with NO box-drawing."""
+    with open(_DETECTION_PATH) as f:
+        src = f.read()
+    assert '@app.route("/stationary_audit/raw/' in src, "raw route exists"
+    start = src.index("def stationary_audit_raw(")
+    end = src.index("PKG_NAME = Path(__file__).parent.name")
+    raw_route = src[start:end]
+    assert 'open(jpg_path, "rb")' in raw_route, "serves raw file bytes directly"
+    # raw route must NOT decode/re-encode or draw boxes
+    for banned in ("cv2.imread(", "cv2.imencode(", "draw_bboxes(",
+                   "cv2.imwrite", "os.remove", 'open(txt_path, "w"'):
+        assert banned not in raw_route, f"raw route must not perform: {banned}"
+    # listing page links to the raw route
+    assert "/stationary_audit/raw/" in src[:start], "listing links to raw route"
+
+
+@capture_required
+def test_raw_route_byte_for_byte_and_differs_from_render(tmp_path):
+    """Behavioral: raw route returns the exact on-disk bytes, and that output
+    differs from the rendered /view output (which has boxes drawn in)."""
+    import cv2
+    audit_dir = tmp_path / "audit"
+    kind = pp._CAPTURE_SUBDIRS[0]
+    sub = audit_dir / kind
+    sub.mkdir(parents=True)
+
+    # write a real jpg + a paired .txt with one box so /view draws something
+    img = np.zeros((120, 160, 3), dtype=np.uint8)
+    img[:] = (30, 60, 90)
+    jpg_path = sub / "cap_0001.jpg"
+    assert cv2.imwrite(str(jpg_path), img)
+    (sub / "cap_0001.txt").write_text("7 0.5 0.5 0.4 0.4\n")
+    on_disk = jpg_path.read_bytes()
+
+    app, ns = _load_viewer_routes()
+
+    class _Vis:
+        def draw_bboxes(self, img, boxes, confs, clss, types, motionesses):
+            # draw an unmistakable marker so the render differs from the raw frame
+            for (x1, y1, x2, y2) in boxes:
+                cv2.rectangle(img, (x1, y1), (x2, y2), (0, 0, 255), 3)
+            return img
+
+    ns["vis_global"] = _Vis()
+    ns["_resolve_audit_dir"] = lambda: str(audit_dir)
+    app.add_url_rule(
+        "/stationary_audit/raw/<kind>/<path:name>",
+        "raw", ns["stationary_audit_raw"],
+    )
+    app.add_url_rule(
+        "/stationary_audit/view/<kind>/<path:name>",
+        "view", ns["stationary_audit_view"],
+    )
+    client = app.test_client()
+
+    # (a) raw == exact on-disk bytes
+    raw_resp = client.get(f"/stationary_audit/raw/{kind}/cap_0001.jpg")
+    assert raw_resp.status_code == 200
+    assert raw_resp.mimetype == "image/jpeg"
+    assert raw_resp.data == on_disk, "raw route must return byte-for-byte file content"
+
+    # (b) rendered /view differs from raw (boxes drawn -> re-encoded, different bytes)
+    view_resp = client.get(f"/stationary_audit/view/{kind}/cap_0001.jpg")
+    assert view_resp.status_code == 200
+    assert view_resp.data != raw_resp.data, (
+        "rendered view (with boxes) must differ from the raw unmodified frame"
+    )
+
+    # (c) invalid kind rejected the same 404 way as /view
+    bad_raw = client.get("/stationary_audit/raw/bogus/cap_0001.jpg")
+    bad_view = client.get("/stationary_audit/view/bogus/cap_0001.jpg")
+    assert bad_raw.status_code == 404 == bad_view.status_code
+    assert b"unknown capture kind" in bad_raw.data

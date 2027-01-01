@@ -269,8 +269,12 @@ def stationary_audit_list():
                 has_txt = os.path.isfile(os.path.join(sub, f"{stem}.txt"))
                 safe = html.escape(jpg)
                 link = f"/stationary_audit/view/{html.escape(kind)}/{safe}"
+                raw_link = f"/stationary_audit/raw/{html.escape(kind)}/{safe}"
                 flag = "" if has_txt else "  (no annotation .txt)"
-                rows.append(f'  <a href="{link}">{safe}</a>{flag}')
+                rows.append(
+                    f'  <a href="{link}">{safe}</a>'
+                    f'  [<a href="{raw_link}">raw</a>]{flag}'
+                )
                 total += 1
         heading = f"[{kind}] ({len(rows)} pre-labels)"
         body = "\n".join(rows) if rows else "  (none)"
@@ -344,6 +348,39 @@ def stationary_audit_view(kind, name):
     if not ok:
         return Response("failed to encode pre-label render", status=500)
     return Response(encoded.tobytes(), mimetype='image/jpeg')
+
+
+@app.route("/stationary_audit/raw/<kind>/<path:name>")
+def stationary_audit_raw(kind, name):
+    """Serve a captured pre-label frame UNMODIFIED (no boxes drawn).
+
+    Unlike /stationary_audit/view/... which decodes the frame and draws the
+    YOLO boxes server-side, this route returns the raw .jpg bytes exactly as
+    they were saved to the capture directory -- byte-for-byte fidelity to the
+    file on disk, with no cv2 decode/re-encode round-trip. Lets a reviewer
+    download the original capture without any annotation overlay.
+
+    Same kind validation, basename path-traversal guard, and existence check
+    as the /view route. Read-only (REQ-024 / AC-026): no write, no runtime or
+    config mutation.
+    """
+    if kind not in _CAPTURE_SUBDIRS:
+        return Response(f"unknown capture kind: {kind}", status=404)
+    # basename-only guard against path traversal (read-only route, but keep the
+    # file access confined to the capture subdirectory).
+    base = os.path.basename(name)
+    if not base.endswith(".jpg"):
+        return Response("not a pre-label frame", status=404)
+
+    audit_dir = _resolve_audit_dir()
+    sub = os.path.join(audit_dir, kind)
+    jpg_path = os.path.join(sub, base)
+    if not os.path.isfile(jpg_path):
+        return Response(f"pre-label not found: {kind}/{base}", status=404)
+
+    with open(jpg_path, "rb") as f:
+        raw_bytes = f.read()
+    return Response(raw_bytes, mimetype='image/jpeg')
 
 
 PKG_NAME = Path(__file__).parent.name
