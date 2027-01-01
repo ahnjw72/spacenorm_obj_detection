@@ -514,8 +514,8 @@ def _within_size_tol(s_old, s_new, size_tol):
 # ---------------------------------------------------------------------------
 
 # Capture subdirectory names (one per pre-label class).
-_CAPTURE_NEAR_MISS_SUBDIR = "near_miss"
-_CAPTURE_FILTERED_SUBDIR = "filtered"
+_CAPTURE_NEAR_MISS_SUBDIR = "near_stationary_bb"
+_CAPTURE_FILTERED_SUBDIR = "stationary_bb"
 _CAPTURE_SUBDIRS = (_CAPTURE_NEAR_MISS_SUBDIR, _CAPTURE_FILTERED_SUBDIR)
 
 # Env var that overrides the default.json audit directory (REQ-017), so a

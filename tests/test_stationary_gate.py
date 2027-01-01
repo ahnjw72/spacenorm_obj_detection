@@ -562,7 +562,7 @@ def test_ac018_capture_inert_when_disabled(tmp_path):
     for _ in range(4):  # enough to suppress (low conf)
         out = _run_capture_cycle(store, args, [_box(50, 50)], img, confs=[0.5])
     assert len(out[0]) == 0  # gate still suppresses
-    for kind in ("near_miss", "filtered"):
+    for kind in ("near_stationary_bb", "stationary_bb"):
         d = os.path.join(str(tmp_path), kind)
         assert not (os.path.isdir(d) and os.listdir(d)), f"{kind} must be empty"
 
@@ -584,7 +584,7 @@ def test_ac018_capture_inert_when_no_frame(tmp_path):
     for _ in range(4):
         pp._stationary_consult([_box(50, 50)], [0], store, args, "TEST_CAM",
                                img=None, confs=[0.5])
-    for kind in ("near_miss", "filtered"):
+    for kind in ("near_stationary_bb", "stationary_bb"):
         d = os.path.join(str(tmp_path), kind)
         assert not (os.path.isdir(d) and os.listdir(d))
 
@@ -600,7 +600,7 @@ def test_ac019_full_threshold_saves_filtered(tmp_path):
     img = _make_frame(fill=90)
     for _ in range(4):
         _run_capture_cycle(store, args, [_box(50, 50)], img, confs=[0.5])
-    filtered = os.path.join(str(tmp_path), "filtered")
+    filtered = os.path.join(str(tmp_path), "stationary_bb")
     jpgs = [f for f in os.listdir(filtered) if f.endswith(".jpg")]
     txts = [f for f in os.listdir(filtered) if f.endswith(".txt")]
     assert len(jpgs) == 1 and len(txts) == 1, "exactly one filtered pre-label"
@@ -617,8 +617,8 @@ def test_ac020_near_miss_fraction_saves_near_miss(tmp_path):
     img = _make_frame(fill=90)
     for _ in range(5):
         _run_capture_cycle(store, args, [_box(50, 50)], img)
-    near = os.path.join(str(tmp_path), "near_miss")
-    filtered = os.path.join(str(tmp_path), "filtered")
+    near = os.path.join(str(tmp_path), "near_stationary_bb")
+    filtered = os.path.join(str(tmp_path), "stationary_bb")
     assert os.path.isdir(near) and len(
         [f for f in os.listdir(near) if f.endswith(".jpg")]
     ) == 1, "near-miss saved at the fraction threshold"
@@ -638,9 +638,9 @@ def test_ac021_one_shot_no_duplicate_save(tmp_path):
     img = _make_frame(fill=90)
     for _ in range(8):
         _run_capture_cycle(store, args, [_box(50, 50)], img)
-    near = [f for f in os.listdir(os.path.join(str(tmp_path), "near_miss"))
+    near = [f for f in os.listdir(os.path.join(str(tmp_path), "near_stationary_bb"))
             if f.endswith(".jpg")]
-    filtered = [f for f in os.listdir(os.path.join(str(tmp_path), "filtered"))
+    filtered = [f for f in os.listdir(os.path.join(str(tmp_path), "stationary_bb"))
                 if f.endswith(".jpg")]
     assert len(near) == 1, f"one-shot near-miss, got {len(near)}"
     assert len(filtered) == 1, f"one-shot filtered, got {len(filtered)}"
@@ -664,7 +664,7 @@ def test_ac022_flags_reset_on_streak_reset(tmp_path):
     t = list(store.tracks())[0]
     assert t.near_miss_saved and t.filtered_saved
     first_filtered = len([f for f in os.listdir(
-        os.path.join(str(tmp_path), "filtered")) if f.endswith(".jpg")])
+        os.path.join(str(tmp_path), "stationary_bb")) if f.endswith(".jpg")])
     _run_capture_cycle(store, args, [_box(50, 50, half_w=25, half_h=20)], img)
     t = list(store.tracks())[0]
     assert t.stationary_streak == 0
@@ -672,7 +672,7 @@ def test_ac022_flags_reset_on_streak_reset(tmp_path):
     for _ in range(3):
         _run_capture_cycle(store, args, [_box(50, 50, half_w=25, half_h=20)], img)
     second_filtered = len([f for f in os.listdir(
-        os.path.join(str(tmp_path), "filtered")) if f.endswith(".jpg")])
+        os.path.join(str(tmp_path), "stationary_bb")) if f.endswith(".jpg")])
     assert second_filtered > first_filtered, "fresh capture after re-stabilise"
 
 
@@ -690,7 +690,7 @@ def test_m10_filtered_filename_removed_suffix_for_low_conf(tmp_path):
     img = _make_frame(fill=90)
     for _ in range(4):
         _run_capture_cycle(store, args, [_box(50, 50)], img, confs=[0.5], clss=[7])
-    filtered = os.path.join(str(tmp_path), "filtered")
+    filtered = os.path.join(str(tmp_path), "stationary_bb")
     jpgs = [f for f in os.listdir(filtered) if f.endswith(".jpg")]
     assert len(jpgs) == 1
     assert jpgs[0].endswith("_removed.jpg"), f"expected _removed suffix, got {jpgs[0]}"
@@ -718,7 +718,7 @@ def test_m10_filtered_filename_kept_suffix_for_high_conf(tmp_path):
         out = _run_capture_cycle(store, args, [_box(50, 50)], img, confs=[0.92], clss=[7])
     # high-conf stationary box is KEPT by the gate
     assert len(out[0]) == 1
-    filtered = os.path.join(str(tmp_path), "filtered")
+    filtered = os.path.join(str(tmp_path), "stationary_bb")
     jpgs = [f for f in os.listdir(filtered) if f.endswith(".jpg")]
     assert len(jpgs) == 1
     assert jpgs[0].endswith("_kept.jpg"), f"expected _kept suffix, got {jpgs[0]}"
@@ -734,7 +734,7 @@ def test_m10_near_miss_filename_has_no_outcome_suffix(tmp_path):
     img = _make_frame(fill=90)
     for _ in range(5):  # reaches near-miss (streak 4) but not filtered (5)
         _run_capture_cycle(store, args, [_box(50, 50)], img, confs=[0.5])
-    near = os.path.join(str(tmp_path), "near_miss")
+    near = os.path.join(str(tmp_path), "near_stationary_bb")
     jpgs = [f for f in os.listdir(near) if f.endswith(".jpg")]
     assert len(jpgs) == 1
     assert not jpgs[0].endswith("_removed.jpg")
@@ -794,7 +794,7 @@ def test_ac024_frame_annotation_pairing_and_camera_key(tmp_path):
     img = _make_frame(fill=90)
     for _ in range(3):
         _run_capture_cycle(store, args, [_box(50, 50)], img, confs=[0.5])
-    filtered = os.path.join(str(tmp_path), "filtered")
+    filtered = os.path.join(str(tmp_path), "stationary_bb")
     jpgs = [f for f in os.listdir(filtered) if f.endswith(".jpg")]
     assert len(jpgs) == 1
     stem = jpgs[0][:-4]
